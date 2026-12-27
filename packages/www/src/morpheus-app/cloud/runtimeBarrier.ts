@@ -8,7 +8,7 @@ function sameRuntime(before: RootState | null, after: RootState): boolean {
       after.livingSaves.runtimeGeneration &&
     before.livingSaves.runtimeSlotId === after.livingSaves.runtimeSlotId &&
     before.scene.activeSceneId === after.scene.activeSceneId &&
-    before.scene.stack[1]?.sceneId === after.scene.stack[1]?.sceneId &&
+    before.scene.returnSceneId === after.scene.returnSceneId &&
     before.gamestate.byId === after.gamestate.byId &&
     before.rotation.current.yaw3600 === after.rotation.current.yaw3600 &&
     before.rotation.current.pitch === after.rotation.current.pitch

@@ -1,0 +1,39 @@
+.indicator {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  visibility: hidden;
+  animation: reveal 0s 300ms forwards;
+}
+
+.indicator::before {
+  content: '';
+  width: 26px;
+  height: 26px;
+  border: 3px solid rgb(255 255 255 / 28%);
+  border-top-color: white;
+  border-radius: 50%;
+  filter: drop-shadow(0 1px 2px black);
+  animation: spin 800ms linear infinite;
+}
+
+@keyframes reveal {
+  to {
+    visibility: visible;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .indicator::before {
+    animation: none;
+  }
+}

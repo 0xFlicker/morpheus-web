@@ -5,10 +5,13 @@ import {
   createHotspot,
 } from './harnessClick.fixtures';
 import { handleHotspotAction } from './handleHotspotAction';
-import { handleSliderDrag } from './handleSliderDrag';
+import {
+  captureContinuousControls,
+  updateCapturedContinuousControls,
+} from './continuousControls';
 
 describe('slider hotspot actions', () => {
-  it('maps a full horizontal drag across the full gamestate range', () => {
+  it('truncates the adjusted horizontal delta toward zero', () => {
     const result = handleHotspotAction({
       hotspot: createHotspot({
         type: 6,
@@ -26,10 +29,10 @@ describe('slider hotspot actions', () => {
       oldValue: 3,
     });
 
-    expect(result.gamestateUpdates).toEqual([{ stateId: 10, value: 7 }]);
+    expect(result.gamestateUpdates).toEqual([{ stateId: 10, value: 6 }]);
   });
 
-  it('maps vertical distance symmetrically without over-driving the range', () => {
+  it('uses the same half-step adjustment vertically', () => {
     const result = handleHotspotAction({
       hotspot: createHotspot({
         type: 7,
@@ -47,7 +50,7 @@ describe('slider hotspot actions', () => {
       oldValue: 4,
     });
 
-    expect(result.gamestateUpdates).toEqual([{ stateId: 11, value: 7 }]);
+    expect(result.gamestateUpdates).toEqual([{ stateId: 11, value: 6 }]);
   });
 
   it('combines the two axis states using the Morpheus-C++ value layout', () => {
@@ -100,22 +103,22 @@ describe('slider hotspot actions', () => {
       }),
     ];
 
-    const result = handleSliderDrag({
+    const capture = captureContinuousControls({
       hotspots,
       gamestates,
+      position: { top: 50, left: 50 },
+    });
+    if (!capture) throw new Error('Missing two-axis capture');
+    const { results } = updateCapturedContinuousControls({
+      hotspots,
+      gamestates,
+      capture,
       currentPosition: { top: 90, left: 50 },
-      startingPosition: { top: 50, left: 50 },
-      oldValues: new Map([
-        [20, 2],
-        [21, 3],
-        [22, 26],
-      ]),
       isPanoScene: false,
     });
-
-    expect(result).toEqual([
-      { stateId: 21, value: 6 },
-      { stateId: 22, value: 50 },
+    expect(results.flatMap((action) => action.gamestateUpdates)).toEqual([
+      { stateId: 21, value: 5 },
+      { stateId: 22, value: 42 },
     ]);
   });
 });
@@ -136,7 +139,7 @@ describe('panorama scene transitions', () => {
     });
 
     expect(result.preTransitionRotation).toEqual({
-      yaw3600: 3278,
+      yaw3600: 3428,
       pitch: 0,
     });
   });
@@ -156,7 +159,7 @@ describe('panorama scene transitions', () => {
     });
 
     expect(result.preTransitionRotation).toEqual({
-      yaw3600: 3450,
+      yaw3600: 0,
       pitch: 0,
     });
   });
@@ -165,7 +168,7 @@ describe('panorama scene transitions', () => {
     const result = handleHotspotAction({
       hotspot: createHotspot({
         type: 0,
-        param1: 807003,
+        param1: 203403,
         rectLeft: 0,
         rectRight: 0,
       }),
@@ -176,7 +179,7 @@ describe('panorama scene transitions', () => {
     });
 
     expect(result.preTransitionRotation).toEqual({
-      yaw3600: 3450,
+      yaw3600: 0,
       pitch: 0,
     });
   });

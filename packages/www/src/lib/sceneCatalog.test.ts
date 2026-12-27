@@ -11,7 +11,7 @@ describe('sceneCatalog', () => {
   it('exposes the complete catalog in numeric order', () => {
     const scenes = listScenes();
 
-    expect(scenes).toHaveLength(1843);
+    expect(scenes).toHaveLength(1849);
     expect(scenes[0]?.sceneId).toBe(1010);
     expect(scenes.at(-1)?.sceneId).toBe(895066);
     expect(

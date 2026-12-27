@@ -1,6 +1,7 @@
 {
   "status": "approved",
   "mapDigest": "8504cc0dc7f18afe3f77c1b13c553a3bd040993158aef92fe4f848dfb54cc094",
+  "inventoryMapDigest": "4d29c08369e3b333a98151b3338fe4345a900676b8ae84c2c24223cf6401c4d3",
   "sectionTotals": {
     "carnival": 34,
     "ending": 7,
@@ -6850,6 +6851,21 @@
       "reason": "System/title/intro/credits; ending credit IDs remain completion evidence."
     },
     {
+      "sceneId": 100208,
+      "disposition": "excluded",
+      "reason": "System/title/intro/credits; ending credit IDs remain completion evidence."
+    },
+    {
+      "sceneId": 100209,
+      "disposition": "excluded",
+      "reason": "System/title/intro/credits; ending credit IDs remain completion evidence."
+    },
+    {
+      "sceneId": 100210,
+      "disposition": "excluded",
+      "reason": "System/title/intro/credits; ending credit IDs remain completion evidence."
+    },
+    {
       "sceneId": 100999,
       "disposition": "excluded",
       "reason": "System/title/intro/credits; ending credit IDs remain completion evidence."
@@ -11461,6 +11477,21 @@
     },
     {
       "sceneId": 895058,
+      "disposition": "excluded",
+      "reason": "System/title/intro/credits; ending credit IDs remain completion evidence."
+    },
+    {
+      "sceneId": 895059,
+      "disposition": "excluded",
+      "reason": "System/title/intro/credits; ending credit IDs remain completion evidence."
+    },
+    {
+      "sceneId": 895060,
+      "disposition": "excluded",
+      "reason": "System/title/intro/credits; ending credit IDs remain completion evidence."
+    },
+    {
+      "sceneId": 895061,
       "disposition": "excluded",
       "reason": "System/title/intro/credits; ending credit IDs remain completion evidence."
     },

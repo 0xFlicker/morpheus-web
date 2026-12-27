@@ -58,17 +58,28 @@ describe('background sound policy', () => {
     expect(isLoopingAudioCast(makeSoundCast({ looping: false }))).toBe(true);
   });
 
-  it('keeps an active background SoundCast from a previous scene on stage', () => {
+  it('keeps shared sound casts and releases sounds from a retained visual background', () => {
     const backgroundSound = makeSoundCast();
     const previousScene = makeScene(1000, [backgroundSound]);
     const nextScene = makeScene(1001);
+    const sharedScene = makeScene(1002, [backgroundSound]);
 
     expect(
       getStageSoundCasts({
         activeScene: nextScene,
         gamestates: makeGamestates(),
-        stageScenes: [nextScene, previousScene],
       }),
-    ).toEqual([backgroundSound]);
+    ).toEqual([]);
+    const gamestates = makeGamestates();
+    const [initial] = getStageSoundCasts({
+      activeScene: previousScene,
+      gamestates,
+    });
+    const [shared] = getStageSoundCasts({
+      activeScene: sharedScene,
+      gamestates,
+    });
+    expect(shared).toBe(initial);
+    expect(shared).toBe(backgroundSound);
   });
 });

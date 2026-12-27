@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { createGenesisLivingSaveEnvelope } from '../store/livingSaveCoordinator';
+import { createLivingSaveValidationDefaults } from './livingSaveValidationDefaults';
 
 import {
   parseLivingSaveSessionEnvelope,
@@ -21,6 +23,42 @@ const createEnvelope = (
 });
 
 describe('living-save session schema', () => {
+  it('accepts the authored out-of-range initial values and enforces gameplay bounds thereafter', async () => {
+    const envelope = createGenesisLivingSaveEnvelope();
+    const validation = {
+      ...createLivingSaveValidationDefaults(),
+      isSceneAvailable: async () => true,
+    };
+    expect(envelope.gamestateValues).toMatchObject({
+      1309: 0,
+      1402: 16,
+      1403: 16,
+    });
+    expect(
+      await validateLivingSaveSessionEnvelope(envelope, validation),
+    ).toMatchObject({ ok: true });
+
+    for (const [id, value] of [
+      [1309, -1],
+      [1402, 13],
+      [1403, 17],
+      [8006, 6],
+      [8007, 6],
+      [8008, 6],
+    ]) {
+      const invalid = {
+        ...envelope,
+        gamestateValues: { ...envelope.gamestateValues, [id]: value },
+      };
+      expect(
+        await validateLivingSaveSessionEnvelope(invalid, validation),
+      ).toMatchObject({
+        ok: false,
+        code: 'invalid-gamestate',
+      });
+    }
+  });
+
   it('accepts a complete portable envelope', () => {
     const parsed = parseLivingSaveSessionEnvelope(createEnvelope());
 

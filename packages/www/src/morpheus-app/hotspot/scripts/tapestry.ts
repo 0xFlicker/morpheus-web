@@ -19,7 +19,10 @@ function createResult(hotspot: Hotspot): ScriptResult {
   };
 }
 
-export function execute(hotspot: Hotspot, gamestates: GamestatesAccessor): ScriptResult {
+export function execute(
+  hotspot: Hotspot,
+  gamestates: GamestatesAccessor,
+): ScriptResult {
   const result = createResult(hotspot);
   const tapOnWallState = gamestates.byId(getGamestateId(hotspot.param1));
   result.gamestateUpdates.push({
@@ -31,7 +34,12 @@ export function execute(hotspot: Hotspot, gamestates: GamestatesAccessor): Scrip
   const nextFrame = frameIncVar.value;
   result.gamestateUpdates.push({
     stateId: FRAME_INC,
-    value: nextFrame + 1,
+    value:
+      nextFrame < frameIncVar.maxValue
+        ? nextFrame + 1
+        : frameIncVar.stateWraps
+          ? frameIncVar.minValue
+          : frameIncVar.maxValue,
   });
 
   const tapFrameVar = gamestates.byId(TAP_FRAME_1 + nextFrame);

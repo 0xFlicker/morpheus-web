@@ -1,26 +1,8 @@
 import { getHDAtlasLayout } from 'service/hd-spatial-assets'
-import { get } from 'lodash'
-import { isCastActive, Gamestates } from 'morpheus/gamestate/isActive'
-import { Matcher } from 'morpheus/casts/matchers'
-import { and } from 'utils/matchers'
-import { resizeToScreen } from 'utils/resize'
-import { Renderable } from 'morpheus/casts/components/Canvas'
-import {
-  CastSource,
-  DrawOperation,
-  DrawSource,
-  ImageRef,
-  Rect,
-  VideoRef,
-  ControlledImageRef,
-} from './types'
-import {
-  MovieCast,
-  ControlledMovieCast,
-  MovieSpecialCast,
-  Cast,
-} from 'morpheus/casts/types'
-import { VideoController } from 'morpheus/casts/components/Videos'
+import type { Gamestates } from 'morpheus/gamestate/isActive'
+import type { Renderable } from 'morpheus/casts/components/Canvas'
+import type { DrawSource, Rect } from './types'
+import type { MovieCast, ControlledMovieCast } from 'morpheus/casts/types'
 import {
   calculateControlledFrameIndex,
   type ControlledMoviePlaybackController,
@@ -28,12 +10,18 @@ import {
 
 export { calculateControlledFrameIndex } from './controlledMovieFrame'
 
-function getDrawSourceDimensions(img: DrawSource): { width: number; height: number } {
+function getDrawSourceDimensions(img: DrawSource): {
+  width: number
+  height: number
+} {
   if (img instanceof HTMLVideoElement) {
     return { width: img.videoWidth, height: img.videoHeight }
   }
   if (img instanceof HTMLImageElement) {
-    return { width: img.naturalWidth || img.width, height: img.naturalHeight || img.height }
+    return {
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+    }
   }
   // HTMLCanvasElement
   return { width: img.width, height: img.height }
@@ -56,55 +44,34 @@ interface FrameLayout {
 
 const frameLayoutCache = new WeakMap<DrawSource, FrameLayout>()
 
-// Known frame dimensions for different asset sources
-// New extracted assets use 352x288 (1.222 aspect ratio)
-// Original game uses 320x200 scaled dimensions (1.6 aspect ratio)
-const KNOWN_FRAME_DIMENSIONS = [
-  { width: 352, height: 288 },  // New extracted assets
-]
-
-function detectFrameDimensions(
+// Use whole-pixel cells, as in SpriteSheetLayout. Rounding a near multiple
+// to a 352x288 grid can accidentally select the neighbouring puzzle frame.
+export function detectFrameDimensions(
   imgWidth: number,
   imgHeight: number,
   castFrameWidth: number,
   castFrameHeight: number
-): { frameWidth: number; frameHeight: number; cols: number; rows: number } {
-  // First, check if image dimensions are exact multiples of known frame sizes
-  for (const known of KNOWN_FRAME_DIMENSIONS) {
-    const cols = imgWidth / known.width
-    const rows = imgHeight / known.height
-    // Check if these divide evenly (within small tolerance for rounding)
-    if (cols >= 1 && rows >= 1 && 
-        Math.abs(cols - Math.round(cols)) < 0.01 &&
-        Math.abs(rows - Math.round(rows)) < 0.01) {
-      return {
-        frameWidth: known.width,
-        frameHeight: known.height,
-        cols: Math.round(cols),
-        rows: Math.round(rows),
-      }
-    }
-  }
-
-  // Check for single-row sprite sheet (original format)
-  // Image height matches cast height within tolerance
-  if (Math.abs(imgHeight - castFrameHeight) <= 2) {
-    const cols = Math.max(1, Math.round(imgWidth / castFrameWidth))
+): Omit<FrameLayout, 'frameCount'> {
+  if (imgWidth % 352 === 0 && imgHeight % 288 === 0) {
     return {
-      frameWidth: imgWidth / cols,
-      frameHeight: imgHeight,
-      cols,
-      rows: 1,
+      frameWidth: 352,
+      frameHeight: 288,
+      cols: Math.max(1, imgWidth / 352),
+      rows: Math.max(1, imgHeight / 288),
     }
   }
-
-  // Fall back to calculating grid from cast dimensions
-  const cols = Math.max(1, Math.floor(imgWidth / castFrameWidth))
-  const rows = Math.max(1, Math.round(imgHeight / castFrameHeight))
-  
+  const width = Math.max(1, castFrameWidth)
+  const height = Math.max(1, castFrameHeight)
+  const singleRow = Math.abs(imgHeight - height) <= 2
+  const columns = imgWidth / width
+  const cols = Math.max(
+    1,
+    singleRow ? Math.round(columns) : Math.floor(columns)
+  )
+  const rows = singleRow ? 1 : Math.max(1, Math.round(imgHeight / height))
   return {
-    frameWidth: imgWidth / cols,
-    frameHeight: imgHeight / rows,
+    frameWidth: Math.max(1, Math.floor(imgWidth / cols)),
+    frameHeight: Math.max(1, Math.floor(imgHeight / rows)),
     cols,
     rows,
   }
@@ -149,17 +116,8 @@ function detectAtlasFrameCount({
       return totalFrames
     }
 
-    context.drawImage(
-      img,
-      0,
-      0,
-      imgWidth,
-      imgHeight,
-      0,
-      0,
-      cols,
-      rows
-    )
+    context.imageSmoothingQuality = 'high'
+    context.drawImage(img, 0, 0, imgWidth, imgHeight, 0, 0, cols, rows)
     return countOccupiedAtlasFrames(
       context.getImageData(0, 0, cols, rows).data,
       totalFrames
@@ -181,7 +139,7 @@ function getFrameLayout(
   }
 
   const { width: imgWidth, height: imgHeight } = getDrawSourceDimensions(img)
-  if ('src' in img && typeof img.src === 'string') {
+  if (img instanceof HTMLImageElement) {
     const hdLayout = getHDAtlasLayout(img.src, imgWidth, imgHeight)
     if (hdLayout) {
       frameLayoutCache.set(img, hdLayout)
@@ -198,8 +156,8 @@ function getFrameLayout(
     ...dimensions,
     frameCount: detectAtlasFrameCount({
       img,
-      imgWidth,
-      imgHeight,
+      imgWidth: dimensions.frameWidth * dimensions.cols,
+      imgHeight: dimensions.frameHeight * dimensions.rows,
       cols: dimensions.cols,
       rows: dimensions.rows,
     }),
@@ -215,7 +173,7 @@ function calculateFrameSourceRect(
   // Find frame position in grid
   const col = frameIndex % layout.cols
   const row = Math.floor(frameIndex / layout.cols)
-  
+
   return {
     x: col * layout.frameWidth,
     y: row * layout.frameHeight,
@@ -238,9 +196,8 @@ export function calculateControlledFrameOperation({
   playback?: ControlledMoviePlaybackController
 }): Renderable {
   const { controlledMovieCallbacks, width, height } = cast
-  const gameStateId = get(controlledMovieCallbacks, '[0].gameState', null)
-  const frames = get(controlledMovieCallbacks, '[0].frames', 1)
-  const direction = get(controlledMovieCallbacks, '[0].direction', 0)
+  const [{ gameState: gameStateId, frames, direction }] =
+    controlledMovieCallbacks
 
   const renderable: Renderable = (context: CanvasRenderingContext2D) => {
     // Read gamestate value at render time so it reflects current state
@@ -264,6 +221,7 @@ export function calculateControlledFrameOperation({
     // This handles both single-row and grid layouts, including scaled sprite sheets
     const srcRect = calculateFrameSourceRect(frameIdx, layout)
 
+    context.imageSmoothingQuality = 'high'
     context.drawImage(
       img,
       srcRect.x,
@@ -283,12 +241,6 @@ export function calculateControlledFrameOperation({
   return renderable
 }
 
-export function matchActiveCast<T extends Cast>(
-  gamestates: Gamestates
-): Matcher<T> {
-  return (cast: T) => isCastActive({ cast, gamestates })
-}
-
 export function calculateImageOperation({
   cast,
   img,
@@ -298,228 +250,10 @@ export function calculateImageOperation({
   img: DrawSource
   rect: Rect
 }): Renderable {
-  const { scale = 1 } = cast
-
-  const renderable: Renderable = (ctx: CanvasRenderingContext2D) => {
-    // Use actual image dimensions for source rect to handle assets that don't
-    // match their declared cast dimensions
-    const imgDimensions = getDrawSourceDimensions(img)
-    
-    const drawOperation: DrawOperation = [
-      img,
-      0,
-      0,
-      imgDimensions.width,
-      imgDimensions.height,
-      rect.x * scale,
-      rect.y * scale,
-      rect.sizeX * scale,
-      rect.sizeY * scale,
-    ]
-    ctx.drawImage(...drawOperation)
+  const renderable: Renderable = (ctx) => {
+    if (img instanceof HTMLVideoElement && img.readyState < 2) return
+    ctx.drawImage(img, rect.x, rect.y, rect.sizeX, rect.sizeY)
   }
-  renderable.description = () => {
-    const imgDimensions = getDrawSourceDimensions(img)
-    return `cast: ${cast.castId} src: ${cast.fileName} src.x: 0 src.y 0 src.width ${imgDimensions.width} src.height ${imgDimensions.height} dest.x ${rect.x} dest.y ${rect.y} width: ${rect.sizeX} height ${rect.sizeY}`
-  }
+  renderable.description = () => `cast: ${cast.castId} src: ${cast.fileName}`
   return renderable
-}
-
-export function* generateMovieCastRenderables({
-  images,
-  activeMovieCasts,
-  width,
-  height,
-  gamestates,
-}: {
-  images: ImageRef[]
-  activeMovieCasts: VideoRef[]
-  width: number
-  height: number
-  gamestates: Gamestates
-}) {
-  const matchActiveImage = matchActiveCast(gamestates)
-  const matchActiveImages = and<CastSource<VideoController, MovieCast>>(
-    ([_, casts]) => !!casts.length,
-    ([_, casts]) => !!casts.find(matchActiveImage)
-  )
-  for (let image of images) {
-    const [img, casts] = image
-    for (const cast of casts) {
-      const { location } = cast
-      yield calculateImageOperation({
-        cast,
-        img,
-        rect: resizeToScreen({
-          left: location.x,
-          top: location.y,
-          right: location.x + cast.width,
-          bottom: location.y + cast.height,
-          width,
-          height,
-        }),
-      })
-    }
-  }
-  for (let movieRef of activeMovieCasts) {
-    const [img, casts] = movieRef
-    if (img && casts.length && matchActiveImages(movieRef)) {
-      for (const cast of casts) {
-        const { location } = cast
-        if (img.el) {
-          yield calculateImageOperation({
-            cast,
-            img: img.el,
-            rect: resizeToScreen({
-              left: location.x,
-              top: location.y,
-              right: location.x + cast.width,
-              bottom: location.y + cast.height,
-              width,
-              height,
-            }),
-          })
-        }
-      }
-    }
-  }
-}
-
-export function* generateMovieCastDrawOps({
-  images,
-  activeMovieCasts,
-  width,
-  height,
-  gamestates,
-}: {
-  images: ImageRef[]
-  activeMovieCasts: VideoRef[]
-  width: number
-  height: number
-  gamestates: Gamestates
-}) {
-  const matchActiveImage = matchActiveCast(gamestates)
-  const matchActiveImages = and<CastSource<VideoController, MovieCast>>(
-    ([_, casts]) => !!casts.length,
-    ([_, casts]) => !!casts.find(matchActiveImage)
-  )
-  for (let image of images) {
-    const [img, casts] = image
-    for (const cast of casts) {
-      const { location } = cast
-      yield calculateImageOperation({
-        cast,
-        img,
-        rect: resizeToScreen({
-          left: location.x,
-          top: location.y,
-          right: location.x + cast.width,
-          bottom: location.y + cast.height,
-          width,
-          height,
-        }),
-      })
-    }
-  }
-  for (let movieRef of activeMovieCasts) {
-    const [img, casts] = movieRef
-    if (img && casts.length && matchActiveImages(movieRef)) {
-      for (const cast of casts) {
-        const { location } = cast
-        if (img.el) {
-          yield calculateImageOperation({
-            cast,
-            img: img.el,
-            rect: resizeToScreen({
-              left: location.x,
-              top: location.y,
-              right: location.x + cast.width,
-              bottom: location.y + cast.height,
-              width,
-              height,
-            }),
-          })
-        }
-      }
-    }
-  }
-}
-
-export function generateControlledRenderables({
-  controlledCasts,
-  width,
-  height,
-  gamestates,
-  playback,
-}: {
-  controlledCasts: ControlledImageRef[]
-  width: number
-  height: number
-  gamestates: Gamestates
-  playback?: ControlledMoviePlaybackController
-}): Renderable[] {
-  return controlledCasts.reduce((memo, [img, casts]) => {
-    for (const cast of casts) {
-      let location = cast.location
-      if (cast.controlledLocation) {
-        location = cast.controlledLocation
-      }
-      memo.push(
-        calculateControlledFrameOperation({
-          cast,
-          img,
-          gamestates,
-          playback,
-          rect: resizeToScreen({
-            left: location.x,
-            top: location.y,
-            right: location.x + cast.width,
-            bottom: location.y + cast.height,
-            width,
-            height,
-          }),
-        })
-      )
-    }
-    return memo
-  }, [] as Renderable[])
-}
-
-export function* generateRenderables(
-  renderables: Renderable[]
-): Generator<Renderable, void, unknown> {
-  for (let renderable of renderables) {
-    const r: Renderable = (ctx: CanvasRenderingContext2D) => renderable(ctx)
-    if (renderable.description) {
-      r.description = renderable.description
-    }
-    yield r
-  }
-}
-
-export function computerRenderables(
-  images: CastSource<DrawSource, MovieSpecialCast>[],
-  activeMovieCasts: CastSource<VideoController, MovieSpecialCast>[],
-  controlledCasts: CastSource<DrawSource, ControlledMovieCast>[],
-  gamestates: Gamestates,
-  width: number,
-  height: number
-) {
-  return [
-    ...generateRenderables([
-      ...generateMovieCastRenderables({
-        images,
-        activeMovieCasts,
-        width,
-        height,
-        gamestates,
-      }),
-      ...generateControlledRenderables({
-        controlledCasts,
-        width,
-        height,
-        gamestates,
-      }),
-    ]),
-  ]
 }

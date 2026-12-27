@@ -3,6 +3,7 @@ import type { PayloadAction } from '@reduxjs/toolkit';
 import type { Scene } from 'morpheus/casts/types';
 import { fetch as fetchScene } from '@soapbubble/morpheus-client/service/scene';
 import { createSelector } from 'reselect';
+import { coversAuthoredStage } from 'morpheus/casts/presentation';
 
 import { resetGame } from '@/morpheus-app/store/actions';
 import { installLivingSaveRuntime } from '@/morpheus-app/store/actions';
@@ -19,7 +20,9 @@ export type SceneState = {
   activeSceneId: number | null;
   returnSceneId: number | null;
   requestedSceneId: number | null;
-  maxStackSize: number;
+  previousSceneId: number | null;
+  helpReturnSceneId: number | null;
+  activation: number;
 };
 
 const createInitialState = (): SceneState => ({
@@ -28,7 +31,9 @@ const createInitialState = (): SceneState => ({
   activeSceneId: null,
   returnSceneId: null,
   requestedSceneId: null,
-  maxStackSize: 5,
+  previousSceneId: null,
+  helpReturnSceneId: null,
+  activation: 0,
 });
 
 const initialState = createInitialState();
@@ -54,96 +59,44 @@ const sceneSlice = createSlice({
     requestScene(state, action: PayloadAction<number>) {
       state.requestedSceneId = action.payload;
     },
-    stageScene(state, action: PayloadAction<number>) {
-      const sceneId = action.payload;
-      if (!state.byId[sceneId]) {
-        state.requestedSceneId = sceneId;
-        return;
-      }
-      const existingIndex = state.stack.findIndex(
-        (entry) => entry.sceneId === sceneId,
-      );
-      if (existingIndex >= 0) {
-        return;
-      }
-      state.stack.splice(1, 0, {
-        sceneId,
-        status: 'background',
-        loadedAt: Date.now(),
-      });
-      if (state.stack.length > state.maxStackSize) {
-        state.stack = state.stack.slice(0, state.maxStackSize);
-      }
-    },
     activateScene(state, action: PayloadAction<number>) {
       const sceneId = action.payload;
-      if (!state.byId[sceneId]) {
+      const destination = state.byId[sceneId];
+      if (!destination) {
         state.requestedSceneId = sceneId;
         return;
       }
-      const existingIndex = state.stack.findIndex(
-        (entry) => entry.sceneId === sceneId,
-      );
-      if (existingIndex >= 0) {
-        state.stack.splice(existingIndex, 1);
+      const source =
+        state.activeSceneId === null ? null : state.byId[state.activeSceneId];
+      // The engine remembers one normal predecessor (including GoBack), and
+      // the last playable scene separately while navigating help or credits.
+      if (source && source.sceneType < 5) {
+        if (destination.sceneType < 5) state.previousSceneId = source.sceneId;
+        else state.helpReturnSceneId = source.sceneId;
       }
-      state.stack.unshift({
-        sceneId,
-        status: 'active',
-        loadedAt: Date.now(),
-      });
-      state.stack = state.stack.map((entry, index) => ({
-        ...entry,
-        status: index === 0 ? 'active' : 'background',
-      }));
-      if (state.stack.length > state.maxStackSize) {
-        state.stack = state.stack.slice(0, state.maxStackSize);
-      }
+      state.returnSceneId =
+        destination.sceneType < 5
+          ? state.previousSceneId
+          : state.helpReturnSceneId;
+      state.activation += 1;
       state.activeSceneId = sceneId;
-      state.returnSceneId = state.stack[1]?.sceneId ?? null;
       state.requestedSceneId = null;
-    },
-    activateScenePrune(state, action: PayloadAction<number>) {
-      const sceneId = action.payload;
-      if (!state.byId[sceneId]) {
-        state.requestedSceneId = sceneId;
-        return;
-      }
-      const existingIndex = state.stack.findIndex(
-        (entry) => entry.sceneId === sceneId,
-      );
-      if (existingIndex >= 0) {
-        state.stack = state.stack.slice(existingIndex);
-      }
-      if (state.stack[0]?.sceneId !== sceneId) {
-        state.stack.unshift({
-          sceneId,
-          status: 'active',
-          loadedAt: Date.now(),
-        });
-      } else {
-        state.stack[0] = {
-          ...state.stack[0],
-          status: 'active',
-          loadedAt: Date.now(),
-        };
-      }
-      state.activeSceneId = sceneId;
-      state.stack = state.stack.map((entry, index) => ({
-        ...entry,
-        status: index === 0 ? 'active' : 'background',
-      }));
-      if (state.stack.length > state.maxStackSize) {
-        state.stack = state.stack.slice(0, state.maxStackSize);
-      }
-      state.returnSceneId = state.stack[1]?.sceneId ?? null;
-      state.requestedSceneId = null;
-    },
-    setMaxStackSize(state, action: PayloadAction<number>) {
-      state.maxStackSize = action.payload;
-      if (state.stack.length > state.maxStackSize) {
-        state.stack = state.stack.slice(0, state.maxStackSize);
-      }
+
+      // Keep partial layers until an unconditional background replaces the
+      // stage. Conditional full-stage casts are evaluated by the renderer.
+      const replacesStage =
+        destination.sceneType === 1 ||
+        destination.casts.some(
+          (cast) =>
+            cast.initiallyEnabled &&
+            !cast.comparators?.length &&
+            coversAuthoredStage(cast),
+        );
+      state.stack = replacesStage
+        ? []
+        : state.stack.filter((entry) => entry.sceneId !== sceneId);
+      for (const entry of state.stack) entry.status = 'background';
+      state.stack.unshift({ sceneId, status: 'active', loadedAt: Date.now() });
     },
   },
   extraReducers: (builder) => {
@@ -155,7 +108,12 @@ const sceneSlice = createSlice({
         state.byId[returnScene.sceneId] = returnScene;
       }
       state.activeSceneId = activeScene.sceneId;
+      state.activation += 1;
       state.returnSceneId = returnScene?.sceneId ?? null;
+      state.previousSceneId =
+        activeScene.sceneType < 5 ? state.returnSceneId : null;
+      state.helpReturnSceneId =
+        activeScene.sceneType >= 5 ? state.returnSceneId : null;
       state.requestedSceneId = null;
       state.stack = [
         {
@@ -180,14 +138,8 @@ const sceneSlice = createSlice({
   },
 });
 
-export const {
-  scenePrefetched,
-  requestScene,
-  stageScene,
-  activateScene,
-  activateScenePrune,
-  setMaxStackSize,
-} = sceneSlice.actions;
+export const { scenePrefetched, requestScene, activateScene } =
+  sceneSlice.actions;
 
 export default sceneSlice.reducer;
 

@@ -142,6 +142,17 @@
   scroll-margin-top: 1rem;
 }
 
+@media (pointer: coarse) {
+  .playerSection {
+    container-type: inline-size;
+  }
+
+  .stageFrame {
+    aspect-ratio: auto;
+    height: min(calc(62.5cqw + 64px), 100svh);
+  }
+}
+
 .stageFrame:focus-visible {
   outline: 4px solid var(--red);
   outline-offset: 4px;

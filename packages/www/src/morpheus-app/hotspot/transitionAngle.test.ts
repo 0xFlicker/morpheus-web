@@ -3,12 +3,12 @@ import { describe, expect, it } from 'vitest'
 import { transitionAngleToPanoramaYaw } from 'morpheus/scene/transitionAngle'
 
 describe('transitionAngleToPanoramaYaw', () => {
-  it('converts a transition movie centerline to the panorama viewport origin', () => {
-    expect(transitionAngleToPanoramaYaw(2400)).toBe(2250)
+  it('keeps the transition movie centerline in authored units', () => {
+    expect(transitionAngleToPanoramaYaw(2400)).toBe(2400)
   })
 
-  it('wraps the viewport offset around a full rotation', () => {
-    expect(transitionAngleToPanoramaYaw(100)).toBe(3550)
+  it('wraps an authored angle around a full rotation', () => {
+    expect(transitionAngleToPanoramaYaw(3700)).toBe(100)
   })
 
   it('ignores transition angles without a destination heading', () => {

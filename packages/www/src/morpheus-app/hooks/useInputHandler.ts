@@ -3,64 +3,65 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
-import { Raycaster, Object3D, Camera, Vector2 } from 'three';
 import type { Hotspot, Scene } from 'morpheus/casts/types';
 import type { SceneTransitionRequest } from 'morpheus/scene/types';
-import { panoramaUvToAuthoredPosition } from 'morpheus/scene/panoramaCoordinates';
-
+import {
+  authoredPosition,
+  dragPanorama,
+  edgePanVelocity,
+  type NormalizedPoint,
+  type PanoramaView,
+} from 'morpheus/scene/panoramaCoordinates';
 import {
   useAppDispatch,
   useAppSelector,
   useAppStore,
 } from '@/morpheus-app/store/hooks';
 import {
-  replaceGamestateValues,
   selectGamestatesAccessor,
   updateGamestate,
+  type GamestatesAccessor,
 } from '@/morpheus-app/store/slices/gamestateSlice';
-import type { GamestatesAccessor } from '@/morpheus-app/store/slices/gamestateSlice';
 import type { RootState } from '@/morpheus-app/store/store';
-import { setRotation } from '@/morpheus-app/store/slices/rotationSlice';
-import { selectRotation } from '@/morpheus-app/store/slices/rotationSlice';
 import {
-  handleHotspotAction,
+  setRotation,
+  selectRotation,
+} from '@/morpheus-app/store/slices/rotationSlice';
+import {
+  type GameCommand,
   type HotspotActionResult,
+  type Position,
 } from '@/morpheus-app/hotspot/handleHotspotAction';
-import {
-  resolveAlwaysHotspotActions,
-  resolveSceneEntryHotspotActions,
-} from '@/morpheus-app/hotspot/alwaysHotspots';
+import { createScriptState } from '@/morpheus-app/hotspot/scripts';
+import { newSequence } from '@/morpheus-app/hotspot/scripts/drums';
 import {
   getActiveHotspots,
   getHotspotCandidates,
 } from '@/morpheus-app/hotspot/hotspotEligibility';
+import { isContinuousControl } from '@/morpheus-app/hotspot/continuousControls';
 import {
-  captureContinuousControls,
-  isContinuousControl,
-  updateCapturedContinuousControls,
-  type ContinuousControlCapture,
-} from '@/morpheus-app/hotspot/continuousControls';
+  newPointerInteraction,
+  qualifiesAsClick,
+  resolvePointerActions,
+  resolveSceneActivation,
+} from '@/morpheus-app/hotspot/pointerActions';
 import {
   executeHarnessHotspotClick,
   type HarnessClickResult,
 } from '@/morpheus-app/hotspot/harnessClick';
-import { resolveCursor } from '@/morpheus-app/hotspot/handlers';
 import {
-  gesture,
-  hotspotRectMatchesPosition,
-} from '@/morpheus-app/hotspot/matchers';
+  carriedItem,
+  cursorPath,
+  resolveCursor,
+  resolveTouchCursor,
+} from '@/morpheus-app/hotspot/handlers';
+import { clickAt } from '../hotspot/clickTargets';
+import type { TouchActions } from '../components/TouchControls';
 import type { ClickHotspotMatchedHotspot } from '@/lib/game-control-protocol';
-
-const ORIGINAL_HEIGHT = 400;
-const ORIGINAL_WIDTH = 640;
-const CLICK_THRESHOLD_MS = 800;
-const CLICK_DISTANCE_THRESHOLD = 10; // Max pixels moved for interaction to be considered a click
-const SWEEP_MIN_DURATION_MS = 150;
-
-type Rotation = { yaw3600: number; pitch: number };
 
 interface CursorState {
   top: number;
@@ -89,6 +90,7 @@ type InputReturn = [
   PointerHandlers,
   HarnessClickHandler,
   InputController,
+  TouchActions,
 ];
 
 const cursorCache = new Map<number, Promise<HTMLImageElement | null>>();
@@ -103,40 +105,7 @@ function loadCursorImage(cursorId: number): Promise<HTMLImageElement | null> {
     return cached;
   }
 
-  const cursorFiles: Record<number, string> = {
-    10001: 'Bigarrow.png',
-    10011: 'Card.png',
-    10008: 'Open.png',
-    10009: 'Closed.png',
-    10000: 'Wheel.png',
-    10002: 'Hand.png',
-    10003: 'Tele.png',
-    10005: 'Goback.png',
-    10007: 'Down.png',
-    10010: 'Tapest.png',
-    10004: 'Micro.png',
-    10012: 'Cur10012.png',
-    10013: 'Cur10013.png',
-    10014: 'Cur10014.png',
-    10015: 'Cur10015.png',
-    10016: 'Cur10016.png',
-    10017: 'cur10017.png',
-    10018: 'cur10018.png',
-    10019: 'cur10019.png',
-    10020: 'cur10020.png',
-    10021: 'cur10021.png',
-    10022: 'cur10022.png',
-    10023: 'cur10023.png',
-    10024: 'cur10024.png',
-  };
-
-  const fileName = cursorFiles[cursorId];
-  if (!fileName) {
-    return Promise.resolve(null);
-  }
-
-  const url = `/image/cursors/${fileName}`;
-
+  const url = cursorPath(cursorId);
   const promise = new Promise<HTMLImageElement | null>((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -147,19 +116,6 @@ function loadCursorImage(cursorId: number): Promise<HTMLImageElement | null> {
 
   cursorCache.set(cursorId, promise);
   return promise;
-}
-
-function screenToGameCoords(params: {
-  top: number;
-  left: number;
-  height: number;
-  width: number;
-}): { top: number; left: number } {
-  const { top, left, height, width } = params;
-  return {
-    top: top / (height / ORIGINAL_HEIGHT),
-    left: left / (width / ORIGINAL_WIDTH),
-  };
 }
 
 export function clientPointToStagePoint(params: {
@@ -175,9 +131,10 @@ export function clientPointToStagePoint(params: {
   };
 }
 
-function pointerEventToStagePoint(
-  event: PointerEvent<HTMLCanvasElement>,
-): { top: number; left: number } {
+function pointerEventToStagePoint(event: PointerEvent<HTMLCanvasElement>): {
+  top: number;
+  left: number;
+} {
   const stageBounds = event.currentTarget.getBoundingClientRect();
   return clientPointToStagePoint({
     clientX: event.clientX,
@@ -253,80 +210,56 @@ export function isDirectPointerActionHotspot(hotspot: Hotspot): boolean {
   return !isContinuousControl(hotspot);
 }
 
-export function getMouseUpHotspots(params: {
-  hotspots: Hotspot[];
-  gamestates: GamestatesAccessor;
-  currentPosition: { top: number; left: number };
-  startingPosition: { top: number; left: number };
-}): Hotspot[] {
-  return getActiveHotspots(params.hotspots, params.gamestates).filter(
-    (hotspot) =>
-      hotspotRectMatchesPosition(params.currentPosition)(hotspot) &&
-      hotspotRectMatchesPosition(params.startingPosition)(hotspot) &&
-      gesture.isMouseUp(hotspot) &&
-      isDirectPointerActionHotspot(hotspot),
-  );
-}
+type CanvasPointer = PointerEvent<HTMLCanvasElement>;
+type PointerCapture = {
+  pointerId: number;
+  target: HTMLCanvasElement;
+  start: NormalizedPoint;
+  rotation: PanoramaView;
+  edgeOffset: number;
+  lastTime: number;
+  moved: boolean;
+};
 
-export function useInputHandler(params: {
+export function useInputHandler({
+  scene,
+  gamestates,
+  isPanoScene,
+  screenWidth,
+  screenHeight,
+  inputEnabled = true,
+  touchControls = false,
+  onTransition,
+  onActionSettled,
+  onGameCommand,
+  onPlayFrame,
+  skipSceneEntryGeneration = null,
+}: {
   scene: Scene;
   gamestates: GamestatesAccessor;
   isPanoScene: boolean;
-  camera: Camera | undefined;
-  panoObject: Object3D | undefined;
-  rendererYaw3600: number;
-  rendererPitch: number;
   screenWidth: number;
   screenHeight: number;
-  previousSceneId?: number;
   inputEnabled?: boolean;
+  touchControls?: boolean;
   onTransition?: (transition: SceneTransitionRequest) => Promise<boolean>;
   onActionSettled?: () => void;
+  onGameCommand?: (command: GameCommand) => void;
+  onPlayFrame: (castId: number, frame: number) => void;
   skipSceneEntryGeneration?: number | null;
 }): InputReturn {
-  const {
-    scene,
-    gamestates,
-    isPanoScene,
-    camera,
-    panoObject,
-    rendererYaw3600,
-    rendererPitch,
-    screenWidth,
-    screenHeight,
-    previousSceneId,
-    inputEnabled = true,
-    onTransition,
-    onActionSettled,
-    skipSceneEntryGeneration = null,
-  } = params;
-
   const dispatch = useAppDispatch();
-  const appStore = useAppStore();
+  const store = useAppStore();
   const rotation = useAppSelector(selectRotation);
-  const readLiveGamestates = useMemo(
-    () => createLiveGamestatesReader(appStore.getState),
-    [appStore],
+  const activation = useAppSelector((state) => state.scene.activation);
+  const generation = useAppSelector(
+    (state) => state.livingSaves.runtimeGeneration,
   );
-
-  // Keep callback inputs in refs so callbacks stay stable.
-  const previousSceneIdRef = useRef(previousSceneId);
-  const onTransitionRef = useRef(onTransition);
-  const onActionSettledRef = useRef(onActionSettled);
-  const inputEnabledRef = useRef(inputEnabled);
-  useEffect(() => {
-    previousSceneIdRef.current = previousSceneId;
-  }, [previousSceneId]);
-  useEffect(() => {
-    onTransitionRef.current = onTransition;
-  }, [onTransition]);
-  useEffect(() => {
-    onActionSettledRef.current = onActionSettled;
-  }, [onActionSettled]);
-  useEffect(() => {
-    inputEnabledRef.current = inputEnabled;
-  }, [inputEnabled]);
-
+  const hotspots = useMemo(() => getHotspotCandidates(scene), [scene]);
+  const live = useMemo(
+    () => createLiveGamestatesReader(store.getState),
+    [store],
+  );
   const [cursor, setCursor] = useState<HTMLImageElement>();
   const [pointer, setPointer] = useState<PointerState>({
     screenX: 0,
@@ -338,941 +271,471 @@ export function useInputHandler(params: {
     startGameX: 0,
     startGameY: 0,
   });
-
-  // Mirror pointer state in a ref for synchronous reads in event handlers
   const pointerRef = useRef(pointer);
-  useEffect(() => {
-    pointerRef.current = pointer;
-  }, [pointer]);
+  const captureRef = useRef<PointerCapture | null>(null);
+  const suppressed = useRef<number | null>(null);
+  const logicalPosition = useRef<Position | null>(null);
+  const interaction = useRef(newPointerInteraction());
+  const scripts = useRef(createScriptState());
+  const edgeFrame = useRef<number | null>(null);
+  const pending = useRef(false);
+  const changed = useRef(false);
+  const processedActivation = useRef<number | null>(null);
+  const previousGeneration = useRef(generation);
+  const skippedGeneration = useRef<number | null>(null);
+  const lastPointerType = useRef('');
+  const lastTouch = useRef<Position | null>(null);
 
-  const rotationRef = useRef(rotation);
-  useEffect(() => {
-    rotationRef.current = rotation;
-  }, [rotation]);
-
-  // Raycaster for pano coordinate conversion
-  const raycaster = useMemo(() => new Raycaster(), []);
-
-  const panoPositionFromScreen = useCallback(
-    (cursorTop: number, cursorLeft: number) => {
-      if (!isPanoScene || !camera || !panoObject || document.hidden) {
-        return undefined;
-      }
-
-      const y = ((screenHeight - cursorTop) / screenHeight) * 2 - 1;
-      const x = ((cursorLeft - screenWidth) / screenWidth) * 2 + 1;
-
-      raycaster.setFromCamera(new Vector2(x, y), camera);
-      const panoIntersect = raycaster
-        .intersectObject(panoObject)
-        .find((intersect) => intersect.uv !== undefined);
-
-      if (!panoIntersect?.uv) {
-        return undefined;
-      }
-
-      return panoramaUvToAuthoredPosition({
-        uvX: panoIntersect.uv.x,
-        uvY: panoIntersect.uv.y,
-        rendererYaw: rendererYaw3600,
-      });
-    },
-    [
-      camera,
-      isPanoScene,
-      panoObject,
-      raycaster,
-      rendererYaw3600,
-      screenHeight,
-      screenWidth,
-    ],
+  const normalize = useCallback(
+    (x: number, y: number) => ({
+      x: x / Math.max(1, screenWidth),
+      y: y / Math.max(1, screenHeight),
+    }),
+    [screenWidth, screenHeight],
   );
 
-  // Convert screen coords to game coords
-  const gamePosition = useMemo(() => {
-    const cursorTop = pointer.screenY;
-    const cursorLeft = pointer.screenX;
+  const publishPointer = useCallback((next: PointerState) => {
+    pointerRef.current = next;
+    setPointer(next);
+  }, []);
 
-    const panoPosition = panoPositionFromScreen(cursorTop, cursorLeft);
-    if (panoPosition) {
-      return panoPosition;
-    }
+  const release = useCallback(
+    (suppress: boolean) => {
+      if (edgeFrame.current !== null) cancelAnimationFrame(edgeFrame.current);
+      edgeFrame.current = null;
+      const capture = captureRef.current;
+      captureRef.current = null;
+      interaction.current.capture = null;
+      if (!capture) return;
+      if (suppress && pointerRef.current.isDown)
+        suppressed.current = capture.pointerId;
+      if (capture.target.hasPointerCapture(capture.pointerId)) {
+        capture.target.releasePointerCapture(capture.pointerId);
+      }
+      publishPointer(finishPointerInteraction(pointerRef.current));
+    },
+    [publishPointer],
+  );
 
-    return screenToGameCoords({
-      top: cursorTop,
-      left: cursorLeft,
-      height: screenHeight,
-      width: screenWidth,
-    });
-  }, [
-    pointer.screenX,
-    pointer.screenY,
-    panoPositionFromScreen,
-    rendererPitch,
-    rendererYaw3600,
-    screenWidth,
-    screenHeight,
-  ]);
+  const context = useCallback(
+    (mouseIsDown: boolean) => {
+      const { previousSceneId, helpReturnSceneId } = store.getState().scene;
+      return {
+        isPanoScene,
+        transitionsEnabled: live().byId(101).value !== 0,
+        previousSceneId: previousSceneId ?? undefined,
+        helpReturnSceneId: helpReturnSceneId ?? undefined,
+        scripts: { state: scripts.current, mouseIsDown },
+      };
+    },
+    [isPanoScene, live, store],
+  );
 
-  // Keep every hotspot as a candidate. Comparator state can change during a
-  // pointer event, so filtering here would freeze eligibility until scene exit.
-  const hotspots = useMemo(() => {
-    return getHotspotCandidates(scene);
-  }, [scene]);
-
-  // Cursor index based on position and hotspots
-  const cursorIndex = useMemo(() => {
-    return resolveCursor(
-      hotspots,
-      gamestates,
-      gamePosition,
-      { top: pointer.startGameY, left: pointer.startGameX },
-      pointer.isDown,
-    );
-  }, [
-    hotspots,
-    gamePosition,
-    pointer.startGameX,
-    pointer.startGameY,
-    pointer.isDown,
-    gamestates,
-  ]);
-
-  // Load cursor image when index changes
+  const currentPosition = authoredPosition(
+    normalize(pointer.screenX, pointer.screenY),
+    isPanoScene ? rotation : undefined,
+  );
+  const cursorContext = { ...context(false), hotspots, gamestates };
+  const captured = interaction.current.capture?.hotspots;
+  const cursorIndex = resolveCursor(
+    cursorContext,
+    currentPosition,
+    captured,
+  ).id;
   useEffect(() => {
-    if (cursorIndex !== 0) {
-      loadCursorImage(cursorIndex).then((img) => {
-        if (img) {
-          setCursor(img);
-        }
-      });
-    }
+    let current = true;
+    void loadCursorImage(cursorIndex).then((img) => {
+      if (current) setCursor(img ?? undefined);
+    });
+    return () => {
+      current = false;
+    };
   }, [cursorIndex]);
 
-  const continuousControlCaptureRef =
-    useRef<ContinuousControlCapture | null>(null);
-  const gestureStartValuesRef = useRef<Map<number, number>>(new Map());
-  const gestureStartRotationRef = useRef<Rotation | null>(null);
-  const stableActionChangedRef = useRef(false);
-  const transitionPendingRef = useRef(false);
-  const skippedSceneEntryGenerationRef = useRef<number | null>(null);
-  const suppressedPointerIdRef = useRef<number | null>(null);
-  const wasInHotspotsRef = useRef<Set<Hotspot>>(new Set());
-  const capturedPointerRef = useRef<{
-    target: HTMLCanvasElement;
-    pointerId: number;
-  } | null>(null);
-
-  // Process a hotspot action and dispatch results
-  const pendingTransitionRef = useRef<{
-    transition: { sceneId: number; dissolve: boolean; startAngle?: number };
-    targetRotation: Rotation;
-    startRotation: Rotation;
-    startedAt: number;
-    durationMs: number;
-  } | null>(null);
-  const sweepRafRef = useRef<number | null>(null);
-
-  const finishCurrentPointerInteraction = useCallback(
-    (suppressUntilRelease = true) => {
-      const captured = capturedPointerRef.current;
-      if (suppressUntilRelease && pointerRef.current.isDown && captured) {
-        suppressedPointerIdRef.current = captured.pointerId;
-      }
-      continuousControlCaptureRef.current = null;
-      gestureStartValuesRef.current.clear();
-      gestureStartRotationRef.current = null;
-
-      if (captured && captured.target.hasPointerCapture(captured.pointerId)) {
-        captured.target.releasePointerCapture(captured.pointerId);
-      }
-      capturedPointerRef.current = null;
-
-      const finishedPointer = finishPointerInteraction(pointerRef.current);
-      pointerRef.current = finishedPointer;
-      setPointer(finishedPointer);
-    },
-    [],
-  );
-
-  const settleRejectedTransition = useCallback(() => {
-    transitionPendingRef.current = false;
-    if (stableActionChangedRef.current) {
-      stableActionChangedRef.current = false;
-      onActionSettledRef.current?.();
+  const settle = useCallback(() => {
+    if (changed.current && !pending.current && !captureRef.current) {
+      changed.current = false;
+      onActionSettled?.();
     }
-  }, []);
+  }, [onActionSettled]);
 
-  const requestTransition = useCallback(
-    (transition: SceneTransitionRequest) => {
-      const transitionHandler = onTransitionRef.current;
-      if (!transitionHandler) {
-        settleRejectedTransition();
-        return;
-      }
-      void transitionHandler(transition)
-        .then((accepted) => {
-          if (!accepted) {
-            settleRejectedTransition();
-          }
-        })
-        .catch(settleRejectedTransition);
-    },
-    [settleRejectedTransition],
-  );
-
-  const normalizeYaw = useCallback((yaw: number) => {
-    let next = yaw;
-    while (next < 0) {
-      next += 3600;
-    }
-    while (next >= 3600) {
-      next -= 3600;
-    }
-    return next;
-  }, []);
-
-  const shortestYawDelta = useCallback((from: number, to: number) => {
-    const raw = ((to - from + 5400) % 3600) - 1800;
-    return raw;
-  }, []);
-
-  const startSweepTo = useCallback(
-    (
-      transition: { sceneId: number; dissolve: boolean; startAngle?: number },
-      target: Rotation,
-    ) => {
-      const startRotation = rotationRef.current;
-      const deltaYaw = shortestYawDelta(startRotation.yaw3600, target.yaw3600);
-      const distanceRad = Math.abs(deltaYaw) * ((Math.PI * 2) / 3600);
-      const durationMs = Math.max(
-        SWEEP_MIN_DURATION_MS,
-        Math.sqrt(distanceRad) * 1000,
-      );
-
-      pendingTransitionRef.current = {
-        transition,
-        targetRotation: target,
-        startRotation,
-        startedAt: performance.now(),
-        durationMs,
-      };
-
-      if (sweepRafRef.current !== null) {
-        cancelAnimationFrame(sweepRafRef.current);
-      }
-      const tick = (time: number) => {
-        const sweep = pendingTransitionRef.current;
-        if (!sweep) {
-          sweepRafRef.current = null;
+  const apply = useCallback(
+    (results: HotspotActionResult[]) => {
+      for (const result of results) {
+        if (pending.current || store.getState().scene.activation !== activation)
           return;
+        for (const update of result.gamestateUpdates) {
+          dispatch(updateGamestate(update));
+          changed.current = true;
         }
-        const elapsed = time - sweep.startedAt;
-        const t = Math.min(1, elapsed / sweep.durationMs);
-        const eased = t * (2 - t);
-        const nextYaw =
-          sweep.startRotation.yaw3600 +
-          shortestYawDelta(
-            sweep.startRotation.yaw3600,
-            sweep.targetRotation.yaw3600,
-          ) *
-            eased;
-        const nextPitch =
-          sweep.startRotation.pitch +
-          (sweep.targetRotation.pitch - sweep.startRotation.pitch) * eased;
-
-        dispatch(
-          setRotation({
-            yaw3600: normalizeYaw(nextYaw),
-            pitch: nextPitch,
-          }),
-        );
-
-        if (t >= 1) {
-          sweepRafRef.current = null;
-          if (pendingTransitionRef.current) {
-            const { transition: pending } = pendingTransitionRef.current;
-            pendingTransitionRef.current = null;
-            requestTransition(pending);
-          }
-          return;
+        if (result.playFrame)
+          onPlayFrame(result.playFrame.castId, result.playFrame.frame);
+        if (result.gameCommand) {
+          release(true);
+          onGameCommand?.(result.gameCommand);
+          break;
         }
-        sweepRafRef.current = requestAnimationFrame(tick);
-      };
-      sweepRafRef.current = requestAnimationFrame(tick);
-    },
-    [dispatch, normalizeYaw, requestTransition, shortestYawDelta],
-  );
-
-  const applyHotspotActionResult = useCallback(
-    (result: HotspotActionResult) => {
-      for (const update of result.gamestateUpdates) {
-        if (
-          pointerRef.current.isDown &&
-          !gestureStartValuesRef.current.has(update.stateId)
-        ) {
-          gestureStartValuesRef.current.set(
-            update.stateId,
-            readLiveGamestates().byId(update.stateId).value,
+        if (result.sceneTransition && onTransition) {
+          pending.current = true;
+          release(true);
+          const reject = () => {
+            if (store.getState().scene.activation !== activation) return;
+            pending.current = false;
+            settle();
+          };
+          void onTransition({
+            ...result.sceneTransition,
+            sweep: result.preTransitionRotation,
+          }).then(
+            (accepted) => {
+              if (!accepted) reject();
+            },
+            (error) => {
+              console.error('Scene transition failed', error);
+              reject();
+            },
           );
+          break;
         }
-        dispatch(updateGamestate(update));
       }
-      if (result.gamestateUpdates.length > 0) {
-        stableActionChangedRef.current = true;
-      }
-
-      if (result.sceneTransition) {
-        // Scene changes must consume the gesture that triggered them. Otherwise
-        // a held pointer can arrive over an overlapping slider in the next
-        // scene and activate it without a new pointer-down event.
-        finishCurrentPointerInteraction();
-      }
-
-      if (
-        result.sceneTransition &&
-        result.preTransitionRotation &&
-        isPanoScene
-      ) {
-        transitionPendingRef.current = true;
-        startSweepTo(result.sceneTransition, result.preTransitionRotation);
-        return result.allDone;
-      }
-
-      if (result.sceneTransition && onTransitionRef.current) {
-        transitionPendingRef.current = true;
-        requestTransition(result.sceneTransition);
-      }
-
-      return result.allDone;
+      settle();
     },
     [
+      activation,
       dispatch,
-      finishCurrentPointerInteraction,
-      isPanoScene,
-      readLiveGamestates,
-      requestTransition,
-      startSweepTo,
+      onGameCommand,
+      onPlayFrame,
+      onTransition,
+      release,
+      settle,
+      store,
     ],
   );
 
-  const settlePendingAction = useCallback(() => {
-    if (stableActionChangedRef.current && !transitionPendingRef.current) {
-      stableActionChangedRef.current = false;
-      onActionSettledRef.current?.();
-    }
-  }, []);
-
-  const resolveHotspotAction = useCallback(
+  const process = useCallback(
     (
-      hotspot: Hotspot,
-      currentPosition: { top: number; left: number },
-      startingPosition: { top: number; left: number },
-      eventGamestates: GamestatesAccessor = readLiveGamestates(),
+      event: 'down' | 'move' | 'up' | 'leave',
+      position: Position,
+      click = false,
     ) => {
-      return handleHotspotAction({
-        hotspot,
-        gamestates: eventGamestates,
-        currentPosition,
-        startingPosition,
-        previousSceneId: previousSceneIdRef.current,
-        isPanoScene,
+      if (pending.current) return;
+      const pointer = pointerRef.current;
+      logicalPosition.current = event === 'leave' ? null : position;
+      if (lastPointerType.current === 'touch') lastTouch.current = position;
+      const { results } = resolvePointerActions({
+        ...context(event !== 'up' && pointer.isDown),
+        hotspots,
+        gamestates: live(),
+        interaction: interaction.current,
+        event,
+        currentPosition: position,
+        startingPosition: { top: pointer.startGameY, left: pointer.startGameX },
+        click,
       });
+      apply(results);
     },
-    [isPanoScene, readLiveGamestates],
+    [apply, context, hotspots, live],
   );
 
-  const processHotspotAction = useCallback(
-    (
-      hotspot: Hotspot,
-      currentPosition: { top: number; left: number },
-      startingPosition: { top: number; left: number },
-      eventGamestates: GamestatesAccessor = readLiveGamestates(),
-    ) =>
-      applyHotspotActionResult(
-        resolveHotspotAction(
-          hotspot,
-          currentPosition,
-          startingPosition,
-          eventGamestates,
-        ),
-      ),
-    [applyHotspotActionResult, resolveHotspotAction],
-  );
+  // Reconcile a stationary pointer before entry actions and immediate still
+  // completions. An activation, not a scene number, owns this lifecycle.
+  useLayoutEffect(() => {
+    if (processedActivation.current === activation) return;
+    processedActivation.current = activation;
+    lastTouch.current = null;
+    release(true);
+    interaction.current = newPointerInteraction();
+    pending.current = false;
+    changed.current = false;
+    if (previousGeneration.current !== generation) {
+      previousGeneration.current = generation;
+      scripts.current = createScriptState();
+      logicalPosition.current = null;
+    }
+    const skipSceneEnter =
+      skipSceneEntryGeneration !== null &&
+      skippedGeneration.current !== skipSceneEntryGeneration;
+    skippedGeneration.current = skipSceneEntryGeneration;
+    apply(
+      resolveSceneActivation({
+        ...context(false),
+        hotspots,
+        gamestates: live(),
+        skipSceneEnter,
+        interaction: interaction.current,
+        position: logicalPosition.current,
+      }),
+    );
+  }, [
+    activation,
+    apply,
+    context,
+    generation,
+    hotspots,
+    live,
+    release,
+    skipSceneEntryGeneration,
+  ]);
 
   const clickHotspot = useCallback(
     (hotspot: ClickHotspotMatchedHotspot) => {
       const result = executeHarnessHotspotClick({
+        ...context(false),
         scene,
-        gamestates: readLiveGamestates(),
+        gamestates: live(),
         hotspot,
-        previousSceneId: previousSceneIdRef.current,
-        isPanoScene,
       });
-
       if (result.outcome === 'applied') {
-        applyHotspotActionResult(result.actionResult);
-        settlePendingAction();
+        logicalPosition.current = result.clickPosition;
+        apply(result.actions);
       }
-
       return result;
     },
-    [
-      applyHotspotActionResult,
-      isPanoScene,
-      readLiveGamestates,
-      scene,
-      settlePendingAction,
-    ],
+    [apply, context, live, scene],
   );
 
-  // End the old gesture while preserving the cursor position on scene change
-  const sceneIdRef = useRef(scene.sceneId);
-  useEffect(() => {
-    if (sceneIdRef.current !== scene.sceneId) {
-      sceneIdRef.current = scene.sceneId;
-      finishCurrentPointerInteraction();
-      pendingTransitionRef.current = null;
-      transitionPendingRef.current = false;
-      stableActionChangedRef.current = false;
-      wasInHotspotsRef.current.clear();
-      if (sweepRafRef.current !== null) {
-        cancelAnimationFrame(sweepRafRef.current);
-        sweepRafRef.current = null;
+  const project = useCallback(
+    (point: NormalizedPoint) => {
+      const capture = captureRef.current;
+      if (!isPanoScene) return authoredPosition(point);
+      if (!capture || interaction.current.capture) {
+        return authoredPosition(point, store.getState().rotation.current);
       }
-    }
-  }, [finishCurrentPointerInteraction, scene.sceneId]);
+      const next = dragPanorama(
+        capture.rotation,
+        capture.start,
+        point,
+        capture.edgeOffset,
+      );
+      const previous = store.getState().rotation.current;
+      if (next.yaw3600 !== previous.yaw3600 || next.pitch !== previous.pitch) {
+        dispatch(setRotation(next));
+        changed.current = true;
+      }
+      return authoredPosition(point, next);
+    },
+    [dispatch, isPanoScene, store],
+  );
 
-  // Run entry rules for new scenes; replay Always settlement after a restore.
-  const processedSceneIdRef = useRef<number | null>(null);
-  useEffect(() => {
-    const shouldSkipSceneEntry =
-      skipSceneEntryGeneration !== null &&
-      skippedSceneEntryGenerationRef.current !== skipSceneEntryGeneration;
+  const pan = useCallback(
+    function advance(time: number) {
+      edgeFrame.current = null;
+      const capture = captureRef.current;
+      if (!capture || pending.current || interaction.current.capture) return;
+      const pointer = pointerRef.current;
+      const point = normalize(pointer.screenX, pointer.screenY);
+      const velocity = edgePanVelocity(point.x);
+      const elapsed = Math.max(0, Math.min(100, time - capture.lastTime));
+      capture.lastTime = time;
+      if (velocity !== 0 && elapsed > 0) {
+        // Sample the path even on slow frames so narrow MouseEnter triggers
+        // cannot be skipped between displayed frames.
+        const delta = (velocity * elapsed) / 1000;
+        const steps = Math.ceil(Math.abs(delta) / 20);
+        for (let step = 0; step < steps; step += 1) {
+          capture.edgeOffset += delta / steps;
+          if (Math.abs(capture.edgeOffset) > 10) capture.moved = true;
+          process('move', project(point));
+          if (captureRef.current !== capture) return;
+        }
+      }
+      edgeFrame.current = requestAnimationFrame(advance);
+    },
+    [normalize, process, project],
+  );
 
-    const isNewScene = processedSceneIdRef.current !== scene.sceneId;
-    if (!isNewScene && !shouldSkipSceneEntry) {
-      return;
-    }
-    processedSceneIdRef.current = scene.sceneId;
+  const accepts = (
+    event: CanvasPointer,
+    kind: 'down' | 'move' | 'up' | 'cancel',
+  ) => {
+    event.preventDefault();
+    // A new primary contact may have a different ID after a touch release
+    // landed on the transition cover.
+    if (kind === 'down' && event.isPrimary && !captureRef.current)
+      suppressed.current = null;
+    const suppression = resolvePointerSuppression(
+      suppressed.current,
+      event.pointerId,
+      kind,
+      event.buttons,
+    );
+    suppressed.current = suppression.suppressedPointerId;
+    if (
+      suppression.shouldIgnore ||
+      !inputEnabled ||
+      pending.current ||
+      !event.isPrimary
+    )
+      return false;
+    if (store.getState().scene.activation !== activation) return false;
+    const capture = captureRef.current;
+    if (kind === 'down') return !capture && event.button === 0;
+    return capture ? capture.pointerId === event.pointerId : kind === 'move';
+  };
 
-    if (shouldSkipSceneEntry) {
-      skippedSceneEntryGenerationRef.current = skipSceneEntryGeneration;
-    }
-
-    const results = resolveSceneEntryHotspotActions({
-      hotspots,
-      gamestates: readLiveGamestates(),
-      skipSceneEnter: shouldSkipSceneEntry,
-      execute: (hotspot, currentGamestates) =>
-        resolveHotspotAction(
-          hotspot,
-          { top: 0, left: 0 },
-          { top: 0, left: 0 },
-          currentGamestates,
-        ),
+  const onPointerDown = (event: CanvasPointer) => {
+    if (!accepts(event, 'down')) return;
+    lastPointerType.current = event.pointerType;
+    const { left, top } = pointerEventToStagePoint(event);
+    const start = normalize(left, top);
+    const position = project(start);
+    const now = performance.now();
+    captureRef.current = {
+      pointerId: event.pointerId,
+      target: event.currentTarget,
+      start,
+      rotation: store.getState().rotation.current,
+      edgeOffset: 0,
+      lastTime: now,
+      moved: false,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    publishPointer({
+      screenX: left,
+      screenY: top,
+      isDown: true,
+      downTime: now,
+      startScreenX: left,
+      startScreenY: top,
+      startGameX: position.left,
+      startGameY: position.top,
     });
-    for (const result of results) {
-      applyHotspotActionResult(result);
+    process('down', position);
+    if (isPanoScene && captureRef.current && !interaction.current.capture) {
+      edgeFrame.current = requestAnimationFrame(pan);
     }
-    settlePendingAction();
-  }, [
-    applyHotspotActionResult,
-    scene.sceneId,
-    hotspots,
-    resolveHotspotAction,
-    readLiveGamestates,
-    settlePendingAction,
-    skipSceneEntryGeneration,
-  ]);
+  };
 
-  // Process pointer events - called from handlers
-  const processPointerEvent = useCallback(
-    (opts: {
-      gamePos: { top: number; left: number };
-      startPos: { top: number; left: number };
-      isDown: boolean;
-      wasDown: boolean;
-      wasMoved: boolean;
-      wasUpped: boolean;
-    }) => {
-      const { gamePos, startPos, isDown, wasDown, wasMoved, wasUpped } = opts;
-      const gs = readLiveGamestates();
-      let eventGamestates = gs;
-      const activeHotspots = getActiveHotspots(hotspots, eventGamestates);
+  const onPointerMove = (event: CanvasPointer) => {
+    if (!accepts(event, 'move')) return;
+    lastPointerType.current = event.pointerType;
+    const { left, top } = pointerEventToStagePoint(event);
+    const previous = pointerRef.current;
+    if (
+      captureRef.current &&
+      Math.hypot(left - previous.startScreenX, top - previous.startScreenY) >=
+        10
+    ) {
+      captureRef.current.moved = true;
+    }
+    publishPointer({ ...previous, screenX: left, screenY: top });
+    process('move', project(normalize(left, top)));
+  };
 
-      // Determine which hotspots the pointer is currently in
-      const nowInHotspots = new Set<Hotspot>();
-      for (const hotspot of activeHotspots) {
-        if (hotspotRectMatchesPosition(gamePos)(hotspot)) {
-          nowInHotspots.add(hotspot);
-        }
-      }
-
-      // Compute entering/leaving
-      const wasIn = wasInHotspotsRef.current;
-      const enteringHotspots = new Set<Hotspot>();
-      const leavingHotspots = new Set<Hotspot>();
-
-      for (const hotspot of nowInHotspots) {
-        if (!wasIn.has(hotspot)) {
-          enteringHotspots.add(hotspot);
-        }
-      }
-      for (const hotspot of wasIn) {
-        if (!nowInHotspots.has(hotspot)) {
-          leavingHotspots.add(hotspot);
-        }
-      }
-
-      wasInHotspotsRef.current = nowInHotspots;
-
-      if (wasDown) {
-        continuousControlCaptureRef.current = captureContinuousControls({
-          hotspots: activeHotspots,
-          gamestates: eventGamestates,
-          position: startPos,
-        });
-      }
-
-      // Process mouse leave hotspots
-      if (wasMoved && leavingHotspots.size > 0) {
-        for (const hotspot of activeHotspots) {
-          if (
-            leavingHotspots.has(hotspot) &&
-            gesture.isMouseLeave(hotspot) &&
-            isDirectPointerActionHotspot(hotspot)
-          ) {
-            processHotspotAction(hotspot, gamePos, startPos);
-          }
-        }
-      }
-
-      // Process mouse enter hotspots
-      if (wasMoved && enteringHotspots.size > 0) {
-        for (const hotspot of activeHotspots) {
-          if (
-            enteringHotspots.has(hotspot) &&
-            gesture.isMouseEnter(hotspot) &&
-            isDirectPointerActionHotspot(hotspot)
-          ) {
-            processHotspotAction(hotspot, gamePos, startPos);
-          }
-        }
-      }
-
-      // Continuous controls are owned by pointer capture, not by their
-      // authored gesture. Apply the release coordinate before ending capture.
-      if ((wasMoved && isDown) || wasUpped) {
-        eventGamestates = readLiveGamestates();
-        const controlUpdate = updateCapturedContinuousControls({
-          capture: continuousControlCaptureRef.current,
-          gamestates: eventGamestates,
-          currentPosition: gamePos,
-          previousSceneId: previousSceneIdRef.current,
-          isPanoScene,
-        });
-        eventGamestates = controlUpdate.gamestates;
-        for (const result of controlUpdate.results) {
-          applyHotspotActionResult(result);
-        }
-      }
-
-      // Process mouse up hotspots after the final continuous-control update.
-      // Click detection is handled in onPointerUp, which has downTime.
-      if (wasUpped) {
-        const mouseUpHotspots = getMouseUpHotspots({
-          hotspots,
-          gamestates: eventGamestates,
-          currentPosition: gamePos,
-          startingPosition: startPos,
-        });
-        for (const hotspot of mouseUpHotspots) {
-          if (processHotspotAction(hotspot, gamePos, startPos)) {
-            break;
-          }
-        }
-      }
-
-      // Process mouse down hotspots
-      if (wasDown) {
-        for (const hotspot of activeHotspots) {
-          if (
-            nowInHotspots.has(hotspot) &&
-            gesture.isMouseDown(hotspot) &&
-            isDirectPointerActionHotspot(hotspot)
-          ) {
-            if (processHotspotAction(hotspot, gamePos, startPos)) {
-              break;
-            }
-          }
-        }
-      }
-
-      // Process "Always" hotspots with castId === 0 on every event
-      // This is how the original game triggers scene changes based on gamestate
-      eventGamestates = readLiveGamestates();
-      const alwaysResults = resolveAlwaysHotspotActions({
-        hotspots,
-        gamestates: eventGamestates,
-        execute: (hotspot, currentGamestates) =>
-          resolveHotspotAction(
-            hotspot,
-            gamePos,
-            startPos,
-            currentGamestates,
-          ),
-      });
-      for (const result of alwaysResults) {
-        applyHotspotActionResult(result);
-      }
-    },
-    [
-      applyHotspotActionResult,
-      hotspots,
-      isPanoScene,
-      processHotspotAction,
-      readLiveGamestates,
-      resolveHotspotAction,
-    ],
-  );
-
-  // Pointer handlers
-  const onPointerDown = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      event.preventDefault();
-      const suppression = resolvePointerSuppression(
-        suppressedPointerIdRef.current,
-        event.pointerId,
-        'down',
-        event.buttons,
+  const onPointerUp = (event: CanvasPointer) => {
+    if (!accepts(event, 'up')) return;
+    const { left, top } = pointerEventToStagePoint(event);
+    const previous = pointerRef.current;
+    const position = project(normalize(left, top));
+    const distance = Math.hypot(
+      left - previous.startScreenX,
+      top - previous.startScreenY,
+    );
+    const click =
+      !(isPanoScene && captureRef.current?.moved) &&
+      qualifiesAsClick(
+        performance.now() - previous.downTime,
+        distance,
+        event.pointerType,
+        isPanoScene,
       );
-      suppressedPointerIdRef.current = suppression.suppressedPointerId;
-      if (suppression.shouldIgnore) return;
-      if (!inputEnabledRef.current) return;
-      const { left: screenX, top: screenY } = pointerEventToStagePoint(event);
+    publishPointer({ ...previous, screenX: left, screenY: top, isDown: false });
+    process('up', position, click);
+    release(false);
+    settle();
+  };
 
-      // Compute game position immediately for startPos
-      const cursorTop = screenY;
-      const cursorLeft = screenX;
-      let startGamePos = screenToGameCoords({
-        top: cursorTop,
-        left: cursorLeft,
-        height: screenHeight,
-        width: screenWidth,
-      });
+  const cancelGesture = useCallback(() => {
+    const capture = captureRef.current;
+    if (capture && interaction.current.capture && !pending.current) {
+      const pointer = pointerRef.current;
+      process('up', project(normalize(pointer.screenX, pointer.screenY)));
+    }
+    release(false);
+    scripts.current.drumSequence = newSequence();
+    interaction.current = newPointerInteraction();
+    logicalPosition.current = null;
+    lastTouch.current = null;
+    settle();
+    return !!capture;
+  }, [normalize, process, project, release, settle]);
 
-      const panoPosition = panoPositionFromScreen(cursorTop, cursorLeft);
-      if (panoPosition) {
-        startGamePos = panoPosition;
+  useLayoutEffect(() => {
+    if (!inputEnabled && captureRef.current) release(true);
+  }, [inputEnabled, release]);
+  useEffect(() => {
+    const blur = () => {
+      cancelGesture();
+    };
+    window.addEventListener('blur', blur);
+    return () => {
+      window.removeEventListener('blur', blur);
+    };
+  }, [cancelGesture]);
+  useEffect(
+    () => () => {
+      if (edgeFrame.current !== null) cancelAnimationFrame(edgeFrame.current);
+      const capture = captureRef.current;
+      if (capture?.target.hasPointerCapture(capture.pointerId)) {
+        capture.target.releasePointerCapture(capture.pointerId);
       }
-
-      const now = Date.now();
-      const newPointerState = {
-        screenX,
-        screenY,
-        isDown: true,
-        downTime: now,
-        startScreenX: screenX,
-        startScreenY: screenY,
-        startGameX: startGamePos.left,
-        startGameY: startGamePos.top,
-      };
-      // Update ref synchronously so subsequent events see correct state
-      pointerRef.current = newPointerState;
-      setPointer(newPointerState);
-      gestureStartRotationRef.current = { ...rotationRef.current };
-      gestureStartValuesRef.current.clear();
-      capturedPointerRef.current = {
-        target: event.currentTarget,
-        pointerId: event.pointerId,
-      };
-      event.currentTarget.setPointerCapture(event.pointerId);
-
-      processPointerEvent({
-        gamePos: startGamePos,
-        startPos: startGamePos,
-        isDown: true,
-        wasDown: true,
-        wasMoved: false,
-        wasUpped: false,
-      });
-      settlePendingAction();
-    },
-    [
-      screenHeight,
-      screenWidth,
-      panoPositionFromScreen,
-      processPointerEvent,
-      settlePendingAction,
-    ],
-  );
-
-  const onPointerMove = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      event.preventDefault();
-      const suppression = resolvePointerSuppression(
-        suppressedPointerIdRef.current,
-        event.pointerId,
-        'move',
-        event.buttons,
-      );
-      suppressedPointerIdRef.current = suppression.suppressedPointerId;
-      if (suppression.shouldIgnore) return;
-      if (!inputEnabledRef.current) return;
-      const { left: screenX, top: screenY } = pointerEventToStagePoint(event);
-      const prev = pointerRef.current;
-
-      // Skip if position unchanged
-      if (prev.screenX === screenX && prev.screenY === screenY) {
-        return;
-      }
-
-      // Update ref synchronously and state
-      const newPointerState = {
-        ...prev,
-        screenX,
-        screenY,
-      };
-      pointerRef.current = newPointerState;
-      setPointer(newPointerState);
-
-      // Compute current game position
-      const cursorTop = screenY;
-      const cursorLeft = screenX;
-      let currentGamePos = screenToGameCoords({
-        top: cursorTop,
-        left: cursorLeft,
-        height: screenHeight,
-        width: screenWidth,
-      });
-
-      const panoPosition = panoPositionFromScreen(cursorTop, cursorLeft);
-      if (panoPosition) {
-        currentGamePos = panoPosition;
-      }
-
-      // Process event (side effect, outside state updater)
-      processPointerEvent({
-        gamePos: currentGamePos,
-        startPos: { top: prev.startGameY, left: prev.startGameX },
-        isDown: prev.isDown,
-        wasDown: false,
-        wasMoved: true,
-        wasUpped: false,
-      });
-      if (!prev.isDown) {
-        settlePendingAction();
-      }
-    },
-    [
-      screenHeight,
-      screenWidth,
-      panoPositionFromScreen,
-      processPointerEvent,
-      settlePendingAction,
-    ],
-  );
-
-  const onPointerUp = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      event.preventDefault();
-      const suppression = resolvePointerSuppression(
-        suppressedPointerIdRef.current,
-        event.pointerId,
-        'up',
-        event.buttons,
-      );
-      suppressedPointerIdRef.current = suppression.suppressedPointerId;
-      if (suppression.shouldIgnore) return;
-      if (!inputEnabledRef.current) return;
-      const { left: screenX, top: screenY } = pointerEventToStagePoint(event);
-      const prev = pointerRef.current;
-
-      // Compute current game position
-      const cursorTop = screenY;
-      const cursorLeft = screenX;
-      let currentGamePos = screenToGameCoords({
-        top: cursorTop,
-        left: cursorLeft,
-        height: screenHeight,
-        width: screenWidth,
-      });
-
-      const panoPosition = panoPositionFromScreen(cursorTop, cursorLeft);
-      if (panoPosition) {
-        currentGamePos = panoPosition;
-      }
-
-      const timeSinceDown = Date.now() - prev.downTime;
-      const dx = screenX - prev.startScreenX;
-      const dy = screenY - prev.startScreenY;
-      const distanceMoved = Math.sqrt(dx * dx + dy * dy);
-      const isClick =
-        timeSinceDown < CLICK_THRESHOLD_MS &&
-        distanceMoved < CLICK_DISTANCE_THRESHOLD;
-      const startPos = { top: prev.startGameY, left: prev.startGameX };
-
-      // Update ref synchronously and state - reset start positions so cursor doesn't match old drag start
-      const newPointerState = {
-        ...prev,
-        screenX,
-        screenY,
-        isDown: false,
-        startScreenX: 0,
-        startScreenY: 0,
-        startGameX: 0,
-        startGameY: 0,
-      };
-      pointerRef.current = newPointerState;
-      setPointer(newPointerState);
-
-      // Process up event (side effect, outside state updater)
-      processPointerEvent({
-        gamePos: currentGamePos,
-        startPos,
-        isDown: false,
-        wasDown: false,
-        wasMoved: false,
-        wasUpped: true,
-      });
-
-      // Process click if applicable
-      if (isClick) {
-        const gs = readLiveGamestates();
-        const activeHotspots = getActiveHotspots(hotspots, gs);
-
-        for (const hotspot of activeHotspots) {
-          if (
-            hotspotRectMatchesPosition(currentGamePos)(hotspot) &&
-            hotspotRectMatchesPosition(startPos)(hotspot) &&
-            gesture.isMouseClick(hotspot) &&
-            isDirectPointerActionHotspot(hotspot)
-          ) {
-            if (processHotspotAction(hotspot, currentGamePos, startPos)) {
-              break;
-            }
-          }
-        }
-      }
-
-      settlePendingAction();
-      continuousControlCaptureRef.current = null;
-      gestureStartValuesRef.current.clear();
-      gestureStartRotationRef.current = null;
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      }
-      capturedPointerRef.current = null;
-    },
-    [
-      screenHeight,
-      screenWidth,
-      panoPositionFromScreen,
-      processPointerEvent,
-      hotspots,
-      processHotspotAction,
-      readLiveGamestates,
-      settlePendingAction,
-      finishCurrentPointerInteraction,
-    ],
-  );
-
-  const onPointerLeave = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      if (!inputEnabledRef.current) return;
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        return;
-      }
-      const { left: screenX, top: screenY } = pointerEventToStagePoint(event);
-      const prev = pointerRef.current;
-      const newPointerState = {
-        ...prev,
-        screenX,
-        screenY,
-        isDown: false,
-        startScreenX: 0,
-        startScreenY: 0,
-        startGameX: 0,
-        startGameY: 0,
-      };
-      pointerRef.current = newPointerState;
-      setPointer(newPointerState);
     },
     [],
   );
 
-  const cancelGesture = useCallback(() => {
-    if (transitionPendingRef.current) {
-      return false;
-    }
-    const startValues = Object.fromEntries(
-      gestureStartValuesRef.current.entries(),
+  const onPointerCancel = (event: CanvasPointer) => {
+    if (accepts(event, 'cancel')) cancelGesture();
+  };
+  const onPointerLeave = (event: CanvasPointer) => {
+    if (!inputEnabled || captureRef.current || event.pointerType === 'touch')
+      return;
+    const { left, top } = pointerEventToStagePoint(event);
+    publishPointer({ ...pointerRef.current, screenX: left, screenY: top });
+    process('leave', project(normalize(left, top)));
+  };
+  const controller = useMemo(() => ({ cancelGesture }), [cancelGesture]);
+  const touch: TouchActions = {};
+  if (touchControls && inputEnabled && !pending.current) {
+    const projection = resolveTouchCursor(
+      cursorContext,
+      processedActivation.current === activation ? lastTouch.current : null,
+      captured,
     );
-    if (Object.keys(startValues).length > 0) {
-      dispatch(replaceGamestateValues(startValues));
+    touch.carried = carriedItem(getActiveHotspots(hotspots, gamestates));
+    if (projection) {
+      touch.cursor = { id: projection.id };
+      if (projection.action && !pointer.isDown) {
+        touch.cursor.activate = () => {
+          if (
+            captureRef.current ||
+            pending.current ||
+            store.getState().scene.activation !== activation
+          )
+            return;
+          const current = { ...context(false), hotspots, gamestates: live() };
+          const target = resolveTouchCursor(current, lastTouch.current);
+          if (target?.action && target.id === projection.id) {
+            apply(clickAt(current, target.action).results);
+          }
+        };
+      }
     }
-    if (gestureStartRotationRef.current) {
-      dispatch(setRotation(gestureStartRotationRef.current));
-    }
-    if (sweepRafRef.current !== null) {
-      cancelAnimationFrame(sweepRafRef.current);
-      sweepRafRef.current = null;
-    }
-    pendingTransitionRef.current = null;
-    stableActionChangedRef.current = false;
-    continuousControlCaptureRef.current = null;
-    gestureStartValuesRef.current.clear();
-    gestureStartRotationRef.current = null;
-    const captured = capturedPointerRef.current;
-    if (captured && captured.target.hasPointerCapture(captured.pointerId)) {
-      captured.target.releasePointerCapture(captured.pointerId);
-    }
-    capturedPointerRef.current = null;
-    const resetPointer = {
-      ...pointerRef.current,
-      isDown: false,
-      startScreenX: 0,
-      startScreenY: 0,
-      startGameX: 0,
-      startGameY: 0,
-    };
-    pointerRef.current = resetPointer;
-    setPointer(resetPointer);
-    return true;
-  }, [dispatch]);
-
-  const onPointerCancel = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      const suppression = resolvePointerSuppression(
-        suppressedPointerIdRef.current,
-        event.pointerId,
-        'cancel',
-        event.buttons,
-      );
-      suppressedPointerIdRef.current = suppression.suppressedPointerId;
-      if (suppression.shouldIgnore) return;
-      cancelGesture();
-    },
-    [cancelGesture],
-  );
-
-  const inputController = useMemo(() => ({ cancelGesture }), [cancelGesture]);
-
+  }
   return [
     {
-      image: cursor,
+      image: lastPointerType.current === 'mouse' ? cursor : undefined,
       top: pointer.screenY,
       left: pointer.screenX,
     },
     {
       onPointerUp,
-      onPointerMove,
       onPointerDown,
+      onPointerMove,
       onPointerCancel,
       onPointerLeave,
     },
     clickHotspot,
-    inputController,
+    controller,
+    touch,
   ];
 }

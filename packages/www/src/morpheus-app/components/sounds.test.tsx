@@ -25,7 +25,6 @@ describe('background audio', () => {
       <Sounds
         soundCasts={[makeBackgroundSound()]}
         volume={0.5}
-        onAudioCastCanPlaythrough={() => undefined}
         onAudioCastEnded={() => undefined}
         onAudioCastRef={() => undefined}
       />,
@@ -39,7 +38,6 @@ describe('background audio', () => {
       <Sounds
         soundCasts={[makeBackgroundSound()]}
         volume={0}
-        onAudioCastCanPlaythrough={() => undefined}
         onAudioCastEnded={() => undefined}
         onAudioCastRef={() => undefined}
       />,

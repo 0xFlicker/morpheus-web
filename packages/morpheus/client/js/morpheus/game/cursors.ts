@@ -1,4 +1,3 @@
-
 import { resolveAssetPath } from '../assets'
 
 const cursorFrom = (fileName: string) =>
@@ -29,37 +28,39 @@ export const CURSOR_IDS = {
   PICKAXE: 10022,
   MONKEY: 10023,
   KEY: 10024,
-};
+}
 
-export const CURSOR_NAMES = Object.keys(CURSOR_IDS).reduce((memo, name) => {
-  // @ts-ignore
-  memo[CURSOR_IDS[name]] = name;
-  return memo;
-}, {} as { [key: number]: string});
+export const CURSOR_NAMES: Record<number, string> = Object.fromEntries(
+  Object.entries(CURSOR_IDS).map(([name, id]) => [id, name])
+)
 
-export const MORPHEUS_TO_CURSOR = {
-  10001: cursorFrom('Bigarrow.png'),
-  10011: cursorFrom('Card.png'),
-  10008: cursorFrom('Open.png'),
-  10009: cursorFrom('Closed.png'),
-  10000: cursorFrom('Wheel.png'),
-  10002: cursorFrom('Hand.png'),
-  10003: cursorFrom('Tele.png'),
-  10005: cursorFrom('Goback.png'),
-  10007: cursorFrom('Down.png'),
-  10010: cursorFrom('Tapest.png'),
-  10004: cursorFrom('Micro.png'),
-  10012: cursorFrom('Cur10012.png'),
-  10013: cursorFrom('Cur10013.png'),
-  10014: cursorFrom('Cur10014.png'),
-  10015: cursorFrom('Cur10015.png'),
-  10016: cursorFrom('Cur10016.png'),
-  10017: cursorFrom('cur10017.png'),
-  10018: cursorFrom('cur10018.png'),
-  10019: cursorFrom('cur10019.png'),
-  10020: cursorFrom('cur10020.png'),
-  10021: cursorFrom('cur10021.png'),
-  10022: cursorFrom('cur10022.png'),
-  10023: cursorFrom('cur10023.png'),
-  10024: cursorFrom('cur10024.png'),
-};
+export const CURSOR_FILES: Readonly<Record<number, string>> = {
+  10001: 'Bigarrow.png',
+  10011: 'Card.png',
+  10008: 'Open.png',
+  10009: 'Closed.png',
+  10000: 'Wheel.png',
+  10002: 'Hand.png',
+  10003: 'Tele.png',
+  10005: 'Goback.png',
+  10007: 'Down.png',
+  10010: 'Tapest.png',
+  10004: 'Micro.png',
+  10012: 'Cur10012.png',
+  10013: 'Cur10013.png',
+  10014: 'Cur10014.png',
+  10015: 'Cur10015.png',
+  10016: 'Cur10016.png',
+  10017: 'cur10017.png',
+  10018: 'cur10018.png',
+  10019: 'cur10019.png',
+  10020: 'cur10020.png',
+  10021: 'cur10021.png',
+  10022: 'cur10022.png',
+  10023: 'cur10023.png',
+  10024: 'cur10024.png',
+}
+
+export const MORPHEUS_TO_CURSOR: Record<number, string> = Object.fromEntries(
+  Object.entries(CURSOR_FILES).map(([id, file]) => [id, cursorFrom(file)])
+)

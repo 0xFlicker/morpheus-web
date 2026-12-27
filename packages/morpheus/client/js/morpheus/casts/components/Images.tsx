@@ -1,97 +1,73 @@
+import { useMediaRetry } from '../hooks/useMediaRetry'
+import React, { useLayoutEffect, useRef } from 'react'
 import { useHDAssetsEnabled } from 'service/useHDAssetsEnabled'
-import React, {
-  useCallback,
-  useRef,
-  useMemo,
-  SyntheticEvent,
-} from 'react'
-import { MovieCast, MovieSpecialCast } from '../types'
 import { getAssetUrl } from 'service/gamedb'
+import { isMovieSpecialCast } from '../matchers'
+import type { MovieCast } from '../types'
 
-interface ImageElProps {
+type RegisterImage = (castId: number, image: HTMLImageElement | null) => void
+
+function CastImage({
+  url,
+  castId,
+  register,
+}: {
   url: string
-  onLoad: (e: SyntheticEvent<HTMLImageElement>) => void
-  onError: (e: SyntheticEvent<HTMLImageElement>) => void
-}
+  castId: number
+  register: RegisterImage
+}) {
+  const ref = useRef<HTMLImageElement>(null)
+  const { attempt, fail } = useMediaRetry()
+  useLayoutEffect(() => {
+    const image = ref.current
+    // A tiny sprite or server-rendered still can finish before hydration.
+    if (image?.complete) {
+      if (image.naturalWidth > 0) register(castId, image)
+      else fail()
+    }
+    return () => register(castId, null)
+  }, [register, castId, attempt, fail])
 
-const ImageEl = ({ url, onLoad, onError }: ImageElProps) => {
   return (
     <img
-      src={url}
-      style={{
-        display: 'none',
-      }}
+      key={attempt}
+      ref={ref}
+      alt=""
+      hidden
+      data-cast-id={castId}
       crossOrigin="anonymous"
-      onLoad={onLoad}
-      onError={onError}
+      src={url}
+      onLoad={(event) => register(castId, event.currentTarget)}
+      onError={fail}
     />
   )
 }
 
-type ImageCastEventCallback = (ref: [HTMLImageElement, MovieCast[]]) => void
-
-// Used to compute VideoMovieCastCollection
-interface MovieCastCollectionMap {
-  [key: string]: MovieCast[]
-}
-
-interface ImagesProps {
-  movieSpecialCasts: MovieCast[]
-  onImageCastLoad: ImageCastEventCallback
-  onImageCastError: ImageCastEventCallback
-}
-
-const Images = ({
+export default function Images({
   movieSpecialCasts,
   onImageCastLoad,
-  onImageCastError,
-}: ImagesProps) => {
+}: {
+  movieSpecialCasts: MovieCast[]
+  onImageCastLoad: RegisterImage
+}) {
   const hdEnabled = useHDAssetsEnabled()
-  const aggregatedImageRefs = useMemo(
-    () => {
-      return movieSpecialCasts.reduce(
-        (memo: MovieCastCollectionMap, curr: MovieCast) => {
-          const { fileName, url, image, startFrame } = curr as MovieSpecialCast
-          let key =
-            (fileName &&
-              getAssetUrl(
-                image ? `${fileName}.${startFrame}` : fileName,
-                'png',
-                hdEnabled,
-              )) ||
-            url
-          if (!key) {
-            console.warn('[Images] NO URL for cast', curr.castId);
-            return memo;
-          }
-          const ref = (memo[key] = memo[key] || [])
-          ref.push(curr)
-          return memo
-        },
-        {} as MovieCastCollectionMap,
-      );
-    },
-    [movieSpecialCasts, hdEnabled],
-  )
   return (
     <React.Fragment>
-      {Object.entries(aggregatedImageRefs).map(([url, casts]) => {
+      {movieSpecialCasts.map((cast) => {
+        const path =
+          isMovieSpecialCast(cast) && cast.image
+            ? `${cast.fileName}.${cast.startFrame}`
+            : cast.fileName
+        const url = getAssetUrl(path, 'png', hdEnabled)
         return (
-          <ImageEl
-            key={url}
+          <CastImage
+            key={`${cast.castId}:${url}`}
+            castId={cast.castId}
             url={url}
-            onLoad={e => {
-              onImageCastLoad([e.currentTarget, casts])
-            }}
-            onError={e => {
-              console.error('[Images] ERROR loading:', url, 'casts:', casts.map(c => c.castId));
-              onImageCastError([e.currentTarget, casts])
-            }}
+            register={onImageCastLoad}
           />
         )
       })}
     </React.Fragment>
   )
 }
-
-export default Images

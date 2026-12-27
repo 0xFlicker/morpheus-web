@@ -1,41 +1,33 @@
 'use client';
 
-import { FC, useMemo, useState, useEffect, useCallback, useRef } from 'react';
-import { Camera, Object3D } from 'three';
-import { Observable } from 'rxjs';
+import {
+  FC,
+  useMemo,
+  useEffect,
+  useCallback,
+  useRef,
+  useLayoutEffect,
+} from 'react';
+import { authoredPanoramaAngleToRendererYaw } from 'morpheus/scene/panoramaCoordinates';
+import { mediaTransition } from 'morpheus/scene/mediaTransition';
+import { TouchControls } from './TouchControls';
+import type { GameCommand } from '../hotspot/handleHotspotAction';
 import type { SceneTransitionRequest } from 'morpheus/scene/types';
 
 import WebGl from 'morpheus/casts/components/WebGl';
 import Special from 'morpheus/casts/components/Special';
-import Sounds, { AudioController } from 'morpheus/casts/components/Sounds';
-import useCastRefNoticer from 'morpheus/casts/hooks/useCastRefNoticer';
+import Sounds, { type PlayFrame } from 'morpheus/casts/components/Sounds';
+import { getStageSoundCasts } from 'morpheus/casts/soundPolicy';
 import {
-  getStageSoundCasts,
-  isLoopingAudioCast,
-} from 'morpheus/casts/soundPolicy';
-import usePanoMomentum from 'morpheus/casts/hooks/panoMomentum';
-import { composePointer } from 'morpheus/hotspot/eventInterface';
-import { isNavigableSceneTarget } from 'morpheus/scene/transitionTarget';
-import { isPano, forMorpheusType, isMovie } from 'morpheus/casts/matchers';
-import {
+  coversAuthoredStage,
+  isFlatVisual,
   areRequiredRenderersReady,
   getScenePresentationRenderers,
   type ScenePresentationRequest,
   type SceneRenderer,
 } from 'morpheus/casts/presentation';
 import { isCastActive, Gamestates } from '@soapbubble/morpheus-client';
-import type {
-  Scene,
-  PanoCast,
-  Cast,
-  MovieCast,
-  MovieSpecialCast,
-  ControlledMovieCast,
-  SoundCast,
-  SupportedSoundCasts,
-} from 'morpheus/casts/types';
-
-import { and, Matcher } from '@/utils/matchers';
+import type { Scene, SupportedSoundCasts } from 'morpheus/casts/types';
 import {
   useInputHandler,
   type HarnessClickHandler,
@@ -66,7 +58,7 @@ interface InteractiveStageProps {
   top?: number;
   left?: number;
   volume?: number;
-  onRotationChange?: (rotation: ExternalRotation) => void;
+  onGameCommand?: (command: GameCommand) => void;
   rotation: ExternalRotation;
   onTransition?: (transition: SceneTransitionRequest) => Promise<boolean>;
   onSceneAssetsReady?: (sceneId: number) => void;
@@ -76,107 +68,17 @@ interface InteractiveStageProps {
   inputEnabled?: boolean;
   /** When true, do not draw the game cursor (capture / OG stills). */
   hideCursor?: boolean;
+  touchControls?: boolean;
   onStableAction?: () => void;
   onInputControllerReady?: (controller: StageInputController | null) => void;
   skipSceneEntryGeneration?: number | null;
 }
 
-function matchActiveCast<T extends Cast>(gamestates: Gamestates): Matcher<T> {
-  return (cast: T) => isCastActive({ cast, gamestates });
-}
+function ignoreRendererRef() {}
 
-function isControlledMovieCast(cast: Cast): cast is ControlledMovieCast {
-  return cast.__t === 'ControlledMovieCast';
-}
-
-function isAudioCast(cast: MovieCast | ControlledMovieCast): boolean {
-  return cast.audioOnly;
-}
-
-function isMovieCastType(cast: Cast): cast is MovieCast {
-  return (
-    cast.__t === 'MovieCast' ||
-    cast.__t === 'PanoCast' ||
-    cast.__t === 'PanoAnim' ||
-    cast.__t === 'MovieSpecialCast' ||
-    cast.__t === 'ControlledMovieCast' ||
-    cast.__t === 'SoundCast'
-  );
-}
-
-function isNonAudioControlledCast(cast: Cast): cast is ControlledMovieCast {
-  return isControlledMovieCast(cast) && !isAudioCast(cast);
-}
-
-function sceneHasNonAudioControlled(scene: Scene): boolean {
-  return scene.casts.some((cast) => isNonAudioControlledCast(cast));
-}
-
-function isSpecialCast(
-  cast: Cast,
-): cast is MovieSpecialCast | ControlledMovieCast {
-  return cast.__t === 'MovieSpecialCast' || cast.__t === 'ControlledMovieCast';
-}
-
-function isActiveSpecialCast(cast: Cast, gamestates: Gamestates): boolean {
-  if (!isSpecialCast(cast)) {
-    return false;
-  }
-  if (isAudioCast(cast)) {
-    return false;
-  }
-  return isCastActive({ cast, gamestates });
-}
-
-function isFullscreenCast(cast: Cast): boolean {
-  if (!isMovieCastType(cast)) {
-    return false;
-  }
-  return cast.width >= 320 && cast.height >= 200;
-}
-
-function sceneHasActiveSpecialCast(
-  scene: Scene,
-  gamestates: Gamestates,
-): boolean {
-  return scene.casts.some((cast) => isActiveSpecialCast(cast, gamestates));
-}
-
-function sceneHasActiveFullscreenCast(
-  scene: Scene,
-  gamestates: Gamestates,
-): boolean {
-  return scene.casts.some(
-    (cast) => isActiveSpecialCast(cast, gamestates) && isFullscreenCast(cast),
-  );
-}
-
-function sceneHasActiveFullscreenMovieSpecialCast(
-  scene: Scene,
-  gamestates: Gamestates,
-): boolean {
-  return scene.casts.some(
-    (cast) =>
-      cast.__t === 'MovieSpecialCast' &&
-      isActiveSpecialCast(cast, gamestates) &&
-      isMovie(cast) &&
-      isFullscreenCast(cast),
-  );
-}
-
-// Convert external coordinates (0-3600) to internal coordinates (0-3072)
-function externalToInternal(x: number): number {
-  return (x / 3600) * 3072;
-}
-
-// Convert internal coordinates (0-3072) to external (0-3600)
-function internalToExternal(x: number): number {
-  return (x / 3072) * 3600;
-}
-
-// Compute offsetX from x coordinate
-function computeOffsetX(x: number): number {
-  return Math.floor((x % 3072) / 24) * 24;
+function textureRotation({ yaw3600, pitch }: ExternalRotation): RotationState {
+  const x = (authoredPanoramaAngleToRendererYaw(yaw3600) * 3072) / 3600;
+  return { x, y: pitch, offsetX: Math.floor(x / 24) * 24 };
 }
 
 const InteractiveStage: FC<InteractiveStageProps> = ({
@@ -189,7 +91,7 @@ const InteractiveStage: FC<InteractiveStageProps> = ({
   top = 0,
   left = 0,
   volume = 0.5,
-  onRotationChange,
+  onGameCommand,
   rotation,
   onTransition,
   onSceneAssetsReady,
@@ -198,215 +100,65 @@ const InteractiveStage: FC<InteractiveStageProps> = ({
   onHarnessClickReady,
   inputEnabled = true,
   hideCursor = false,
+  touchControls = false,
   onStableAction,
   onInputControllerReady,
   skipSceneEntryGeneration = null,
 }) => {
-  const active = activeScene;
-  const [availableSounds, onAudioCastRef] = useCastRefNoticer<
-    AudioController,
-    SupportedSoundCasts
-  >();
-
-  const isPanoScene = useMemo(() => {
-    return active ? isPano(active) : false;
-  }, [active]);
-
-  const activeHasControlledOverlay = useMemo(() => {
-    return active ? sceneHasNonAudioControlled(active) : false;
-  }, [active]);
-
-  const { webGlScenes, specialScenes, showPano } = useMemo(() => {
-    const matchActive = matchActiveCast(gamestates);
-    const isPanoCast = forMorpheusType('PanoCast');
-    const matchPanoCast = and<PanoCast>(isPanoCast, matchActive);
-    const matchActivePanoScene = (s: Scene) =>
-      s.casts.some((cast: Cast) => matchPanoCast(cast as MovieCast));
-
-    const webGl: Scene[] = [];
-    const special: Scene[] = [];
-    let foundFullscreen = false;
-    let allowSpecialStack = true;
-
-    for (const s of stageScenes) {
-      if (matchActivePanoScene(s)) {
-        webGl.push(s);
-      }
-
-      if (foundFullscreen || !allowSpecialStack) {
-        continue;
-      }
-
-      if (!sceneHasActiveSpecialCast(s, gamestates)) {
-        // Stop as soon as a non-special scene is on top of the stack.
-        allowSpecialStack = false;
-        continue;
-      }
-
-      special.push(s);
-
-      if (sceneHasActiveFullscreenCast(s, gamestates)) {
-        foundFullscreen = true;
-      }
-    }
-
-    const hasFullscreenSpecial = special.some((scene) =>
-      sceneHasActiveFullscreenCast(scene, gamestates),
-    );
-    const hasFullscreenMovieSpecial = special.some((scene) =>
-      sceneHasActiveFullscreenMovieSpecialCast(scene, gamestates),
-    );
-    const showPano = !hasFullscreenSpecial || hasFullscreenMovieSpecial;
-
-    return {
-      webGlScenes: showPano ? webGl : [],
-      specialScenes: special,
-      showPano,
-    };
-  }, [gamestates, stageScenes]);
-
-  // const debugStackSummary = useMemo(() => {
-  //   if (process.env.NODE_ENV !== 'development') {
-  //     return null;
-  //   }
-  //   return stageScenes.map((scene) => {
-  //     const activeSpecial = scene.casts.filter((cast) =>
-  //       isActiveSpecialCast(cast, gamestates),
-  //     );
-  //     const activeFullscreen = activeSpecial.filter((cast) => isFullscreenCast(cast));
-  //     return {
-  //       sceneId: scene.sceneId,
-  //       activeSpecial: activeSpecial.length,
-  //       activeFullscreen: activeFullscreen.length,
-  //       hasPano: scene.casts.some((cast) => cast.__t === 'PanoCast'),
-  //     };
-  //   });
-  // }, [gamestates, stageScenes]);
-
-  // const debugText = useMemo(() => {
-  //   if (!debugStackSummary) {
-  //     return null;
-  //   }
-  //   return [
-  //     `activeScene=${active?.sceneId ?? 'none'}`,
-  //     `showPano=${showPano}`,
-  //     `webGlScenes=${webGlScenes.map((s) => s.sceneId).join(',') || '[]'}`,
-  //     `specialScenes=${specialScenes.map((s) => s.sceneId).join(',') || '[]'}`,
-  //     `stack=${debugStackSummary
-  //       .map(
-  //         (s) =>
-  //           `${s.sceneId}[special=${s.activeSpecial},full=${s.activeFullscreen},pano=${s.hasPano}]`,
-  //       )
-  //       .join(' -> ')}`,
-  //   ].join('\n');
-  // }, [active?.sceneId, debugStackSummary, showPano, specialScenes, webGlScenes]);
-
-  const enablePanoInput = useMemo(() => {
-    return (
-      showPano &&
-      isPanoScene &&
-      specialScenes.length === 0 &&
-      !activeHasControlledOverlay
-    );
-  }, [showPano, isPanoScene, specialScenes.length, activeHasControlledOverlay]);
-
-  const [camera, setCamera] = useState<Camera | undefined>();
-  const [panoObject, setPanoObject] = useState<Object3D | undefined>();
-  const [, setSpecialMovieCast] = useState<Observable<MovieCast> | null>(null);
-
-  const targetInternal = useMemo(() => {
-    const internalX = externalToInternal(rotation.yaw3600);
-    return {
-      x: internalX,
-      y: rotation.pitch,
-      offsetX: computeOffsetX(internalX),
-    };
-  }, [rotation]);
-
-  const [
-    internalRotation,
-    momentumPointerHandler,
-    setInternalRotation,
-    momentumController,
-  ] = usePanoMomentum(5, 100, targetInternal, onStableAction);
-
-  // Track whether we're syncing from Redux to avoid dispatch loops
-  const syncingFromReduxRef = useRef(false);
-  const internalRotationRef = useRef(internalRotation);
-
-  useEffect(() => {
-    internalRotationRef.current = internalRotation;
-  }, [internalRotation]);
-
-  // Sync from Redux → internal (only when Redux changed externally)
-  useEffect(() => {
-    const diffX = Math.abs(internalRotationRef.current.x - targetInternal.x);
-    const diffY = Math.abs(internalRotationRef.current.y - targetInternal.y);
-    if (diffX > 0.5 || diffY > 0.001) {
-      syncingFromReduxRef.current = true;
-      setInternalRotation(targetInternal);
-    }
-  }, [targetInternal, setInternalRotation]);
-
-  // Notify parent of rotation changes (but skip when syncing from Redux)
-  const prevRotationRef = useRef({
-    x: internalRotation.x,
-    y: internalRotation.y,
-  });
-  useEffect(() => {
-    // Skip if we just synced from Redux
-    if (syncingFromReduxRef.current) {
-      syncingFromReduxRef.current = false;
-      prevRotationRef.current = {
-        x: internalRotation.x,
-        y: internalRotation.y,
-      };
-      return;
-    }
-    if (
-      onRotationChange &&
-      (prevRotationRef.current.x !== internalRotation.x ||
-        prevRotationRef.current.y !== internalRotation.y)
-    ) {
-      prevRotationRef.current = {
-        x: internalRotation.x,
-        y: internalRotation.y,
-      };
-      onRotationChange({
-        yaw3600: internalToExternal(internalRotation.x),
-        pitch: internalRotation.y,
-      });
-    }
-  }, [internalRotation, onRotationChange]);
-
-  const previousSceneId = useMemo(
-    () => (stageScenes.length > 1 ? stageScenes[1].sceneId : undefined),
-    [stageScenes],
+  const isPanoScene = activeScene.sceneType === 1;
+  // Keep a partial overlay's background at the view where the player left it.
+  const panoRotation = useRef(rotation);
+  useLayoutEffect(() => {
+    if (isPanoScene) panoRotation.current = rotation;
+  }, [isPanoScene, rotation]);
+  const internalRotation = textureRotation(
+    isPanoScene ? rotation : panoRotation.current,
   );
+  const { webGlScenes, specialScenes } = useMemo(() => {
+    const webGlScenes: Scene[] = [];
+    const specialScenes: Scene[] = [];
+    for (const scene of stageScenes) {
+      const visible = scene.casts.filter((cast) =>
+        isCastActive({ cast, gamestates }),
+      );
+      const flat = visible.filter((cast) => isFlatVisual(cast, scene));
+      if (scene.sceneId === activeScene.sceneId || flat.length)
+        specialScenes.push(scene);
+      if (flat.some(coversAuthoredStage)) break;
+      if (visible.some((cast) => cast.__t === 'PanoCast')) {
+        webGlScenes.push(scene);
+        break;
+      }
+    }
+    return { webGlScenes, specialScenes };
+  }, [activeScene.sceneId, gamestates, stageScenes]);
 
-  const [cursor, hotspotPointerHandler, clickHotspot, hotspotInputController] =
+  const samples = useRef(new Map<number, PlayFrame>());
+  const onAudioCastRef = useCallback((id: number, play: PlayFrame | null) => {
+    if (play) samples.current.set(id, play);
+    else samples.current.delete(id);
+  }, []);
+  const onPlayFrame = useCallback((id: number, frame: number) => {
+    samples.current.get(id)?.(frame);
+  }, []);
+  const [cursor, pointerHandler, clickHotspot, inputController, touch] =
     useInputHandler({
-      scene: active,
+      scene: activeScene,
       gamestates,
-      isPanoScene: enablePanoInput,
-      camera,
-      panoObject,
-      rendererYaw3600: internalToExternal(internalRotation.x),
-      rendererPitch: internalRotation.y,
+      isPanoScene,
       screenWidth: width,
       screenHeight: height,
-      previousSceneId,
       inputEnabled,
+      touchControls,
       onTransition,
+      onGameCommand,
+      onPlayFrame,
       onActionSettled: onStableAction,
       skipSceneEntryGeneration,
     });
 
   const specialCursor = useMemo(
-    () =>
-      hideCursor
-        ? { top: 0, left: 0, image: undefined as HTMLImageElement | undefined }
-        : cursor,
+    () => (hideCursor ? { top: 0, left: 0, image: undefined } : cursor),
     [cursor, hideCursor],
   );
 
@@ -415,144 +167,23 @@ const InteractiveStage: FC<InteractiveStageProps> = ({
     return () => onHarnessClickReady?.(null);
   }, [clickHotspot, inputEnabled, onHarnessClickReady]);
 
-  const inputController = useMemo<StageInputController>(
-    () => ({
-      cancelGesture() {
-        const hotspotCancelled = hotspotInputController.cancelGesture();
-        const panoramaCancelled = momentumController.cancelInteraction();
-        return hotspotCancelled || panoramaCancelled;
-      },
-    }),
-    [hotspotInputController, momentumController],
-  );
-
   useEffect(() => {
     onInputControllerReady?.(inputController);
     return () => onInputControllerReady?.(null);
   }, [inputController, onInputControllerReady]);
 
-  // Only include momentum handler (pano rotation) when the active scene is a pano
-  // This prevents pano rotation when interacting with special/controlled scenes
-  const pointerHandler = useMemo(
-    () =>
-      !inputEnabled
-        ? {}
-        : enablePanoInput
-          ? composePointer([momentumPointerHandler, hotspotPointerHandler])
-          : composePointer([hotspotPointerHandler]),
-    [
-      enablePanoInput,
-      hotspotPointerHandler,
-      inputEnabled,
-      momentumPointerHandler,
-    ],
+  const aggregatedSoundCasts = useMemo(
+    () => getStageSoundCasts({ activeScene, gamestates }),
+    [activeScene, gamestates],
   );
-
-  const {
-    onPointerUp,
-    onPointerMove,
-    onPointerDown,
-    onPointerCancel,
-    onPointerLeave,
-  } = pointerHandler;
-
-  const isSoundCast = useCallback(
-    (cast: Cast): cast is SoundCast => cast.__t === 'SoundCast',
-    [],
-  );
-  const isMovieSpecialCastType = useCallback(
-    (cast: Cast): cast is MovieSpecialCast => cast.__t === 'MovieSpecialCast',
-    [],
-  );
-
-  const aggregatedSoundCasts = useMemo(() => {
-    return getStageSoundCasts({ stageScenes, activeScene, gamestates });
-  }, [activeScene, gamestates, stageScenes]);
 
   const handleAudioCastEnded = useCallback(
-    (ref: [HTMLAudioElement, SupportedSoundCasts[]]) => {
-      const [, casts] = ref;
-      if (!activeScene) {
-        return;
-      }
-      for (const cast of casts) {
-        const isInActiveScene = activeScene.casts.some(
-          (sceneCast) => sceneCast.castId === cast.castId,
-        );
-        if (!isInActiveScene) {
-          continue;
-        }
-        if (!isCastActive({ cast, gamestates })) {
-          continue;
-        }
-
-        let targetSceneId: number | undefined;
-        let dissolve = false;
-
-        if (isSoundCast(cast)) {
-          targetSceneId = cast.nextSceneId;
-          dissolve = !!cast.dissolveToNextScene;
-        } else if (isMovieSpecialCastType(cast)) {
-          if (cast.actionAtEnd > 0) {
-            targetSceneId = cast.actionAtEnd;
-          } else if (cast.nextSceneId !== undefined) {
-            targetSceneId = cast.nextSceneId;
-          }
-          dissolve = !!cast.dissolveToNextScene;
-        } else {
-          // ControlledMovieCast doesn't have scene transition properties
-          continue;
-        }
-
-        if (!isNavigableSceneTarget(targetSceneId, activeScene.sceneId)) {
-          continue;
-        }
-
-        onTransition?.({
-          sceneId: targetSceneId,
-          dissolve,
-        });
-      }
+    (cast: SupportedSoundCasts) => {
+      const transition = mediaTransition(cast, activeScene.sceneId);
+      if (transition) void onTransition?.(transition);
     },
-    [
-      activeScene,
-      gamestates,
-      isSoundCast,
-      isMovieSpecialCastType,
-      onTransition,
-    ],
+    [activeScene.sceneId, onTransition],
   );
-
-  const handleAudioCastCanPlayThrough = useCallback(() => {}, []);
-
-  useEffect(() => {
-    const activeSceneCasts = activeScene?.casts ?? [];
-    const isActiveCast = (cast: Cast) => isCastActive({ cast, gamestates });
-    const isCastInStage = (cast: Cast) =>
-      stageScenes.some((scene) =>
-        scene.casts.some((sceneCast) => sceneCast.castId === cast.castId),
-      );
-    const isCastInActiveScene = (cast: Cast) =>
-      activeSceneCasts.some((sceneCast) => sceneCast.castId === cast.castId);
-
-    for (const [controller, casts] of availableSounds) {
-      const shouldPlay = casts.some((cast) => {
-        if (!isActiveCast(cast)) {
-          return false;
-        }
-        if (isSoundCast(cast) && isLoopingAudioCast(cast)) {
-          return isCastInStage(cast);
-        }
-        return isCastInActiveScene(cast);
-      });
-
-      if (shouldPlay) {
-        controller.play();
-      } else {
-        controller.pause();
-      }
-    }
-  }, [activeScene, availableSounds, gamestates, isSoundCast, stageScenes]);
 
   const {
     requirements: pendingRendererRequirements,
@@ -698,30 +329,30 @@ const InteractiveStage: FC<InteractiveStageProps> = ({
   );
 
   return (
-    <div
-      style={{
-        position: 'absolute',
-        width: `${width}px`,
-        height: `${height}px`,
-        overflow: 'hidden',
-        pointerEvents: 'auto',
-        cursor: 'none',
-        left: `${left}px`,
-        top: `${top}px`,
-        touchAction: 'none',
-        userSelect: 'none',
-        WebkitUserSelect: 'none',
-        WebkitTouchCallout: 'none',
-        WebkitTapHighlightColor: 'transparent',
-      }}
-    >
-      {(showPano || pendingPanoScenes.length > 0) && (
+    <>
+      <div
+        style={{
+          position: 'absolute',
+          width: `${width}px`,
+          height: `${height}px`,
+          overflow: 'hidden',
+          pointerEvents: 'auto',
+          cursor: 'none',
+          left: `${left}px`,
+          top: `${top}px`,
+          touchAction: 'none',
+          userSelect: 'none',
+          WebkitUserSelect: 'none',
+          WebkitTouchCallout: 'none',
+          WebkitTapHighlightColor: 'transparent',
+        }}
+      >
         <WebGl
           stageScenes={webGlScenes}
           pendingScenes={pendingPanoScenes}
           gamestates={gamestates}
-          setCamera={setCamera}
-          setPanoObject={setPanoObject}
+          setCamera={ignoreRendererRef}
+          setPanoObject={ignoreRendererRef}
           rotation={internalRotation}
           volume={volume}
           top={0}
@@ -735,40 +366,36 @@ const InteractiveStage: FC<InteractiveStageProps> = ({
           onScenePresented={handleWebGlPresented}
           onTransition={onTransition}
         />
-      )}
-      <Special
-        cursor={specialCursor}
-        setDoneObserver={setSpecialMovieCast}
-        stageScenes={specialScenes}
-        pendingScenes={pendingSpecialScenes}
-        gamestates={gamestates}
-        volume={volume}
-        top={0}
-        left={0}
-        width={width}
-        height={height}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerCancel}
-        onPointerLeave={onPointerLeave}
-        onTransition={onTransition}
-        onSceneAssetsReady={handleSpecialAssetsReady}
-        presentation={
-          presentationRequirements.has('special') ? presentation : undefined
-        }
-        onScenePresented={handleSpecialPresented}
-      />
-      {aggregatedSoundCasts.length > 0 && (
-        <Sounds
-          soundCasts={aggregatedSoundCasts}
+        <Special
+          cursor={specialCursor}
+          setDoneObserver={ignoreRendererRef}
+          stageScenes={specialScenes}
+          pendingScenes={pendingSpecialScenes}
+          gamestates={gamestates}
           volume={volume}
-          onAudioCastEnded={handleAudioCastEnded}
-          onAudioCastCanPlaythrough={handleAudioCastCanPlayThrough}
-          onAudioCastRef={onAudioCastRef}
+          top={0}
+          left={0}
+          width={width}
+          height={height}
+          {...pointerHandler}
+          onTransition={onTransition}
+          onSceneAssetsReady={handleSpecialAssetsReady}
+          presentation={
+            presentationRequirements.has('special') ? presentation : undefined
+          }
+          onScenePresented={handleSpecialPresented}
         />
-      )}
-    </div>
+        {aggregatedSoundCasts.length > 0 && (
+          <Sounds
+            soundCasts={aggregatedSoundCasts}
+            volume={volume}
+            onAudioCastEnded={handleAudioCastEnded}
+            onAudioCastRef={onAudioCastRef}
+          />
+        )}
+      </div>
+      {touchControls && <TouchControls {...touch} />}
+    </>
   );
 };
 

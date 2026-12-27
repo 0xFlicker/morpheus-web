@@ -1,3 +1,4 @@
+import { summarizeHotspot } from '@/lib/game-control-protocol';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -8,7 +9,6 @@ import {
 import {
   executeHarnessHotspotClick,
   getHotspotClickPosition,
-  summarizeHotspot,
 } from './harnessClick';
 
 describe('executeHarnessHotspotClick', () => {
@@ -128,7 +128,7 @@ describe('executeHarnessHotspotClick', () => {
     const targetHotspot = createHotspot({
       castId: 0,
       type: 0,
-      param1: 105002,
+      param1: 105051,
       rectLeft: 120,
       rectRight: 180,
     });
@@ -145,7 +145,7 @@ describe('executeHarnessHotspotClick', () => {
     if (result.outcome !== 'applied') {
       throw new Error('Expected applied result');
     }
-    expect(result.actionResult.sceneTransition?.sceneId).toBe(105002);
+    expect(result.actionResult.sceneTransition?.sceneId).toBe(105051);
     expect(result.matchedHotspot.bounds.left).toBe(120);
   });
 

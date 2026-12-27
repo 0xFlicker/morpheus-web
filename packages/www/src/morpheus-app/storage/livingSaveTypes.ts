@@ -101,6 +101,7 @@ export type LivingSaveValidationContext = {
     {
       minimum: number;
       maximum: number;
+      initialValue?: number;
     }
   >;
   isSceneAvailable: (sceneId: number) => Promise<boolean>;

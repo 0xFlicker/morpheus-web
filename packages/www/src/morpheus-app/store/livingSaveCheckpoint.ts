@@ -109,7 +109,7 @@ export function createLivingSaveCheckpointCoordinator(
         ]),
       ),
       activeSceneId: state.scene.activeSceneId,
-      returnSceneId: state.scene.stack[1]?.sceneId ?? null,
+      returnSceneId: state.scene.returnSceneId,
       rotation: { ...state.rotation.current },
     };
 

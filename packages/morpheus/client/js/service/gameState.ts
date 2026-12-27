@@ -1,8 +1,10 @@
 import { getMorpheusMap } from './map'
-import { Gamestate } from 'morpheus/casts/types'
+import type { Gamestate } from 'morpheus/casts/types'
 
-export function fetchInitial() {
+// A newly created save contains the authored values. The live player overlays
+// its device preferences when installing the slot.
+export function fetchInitial(): Gamestate[] {
   return getMorpheusMap()
     .filter((m) => m.type === 'GameState')
-    .map((m) => m.data) as Gamestate[]
+    .map((m) => m.data)
 }

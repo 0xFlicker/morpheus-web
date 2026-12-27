@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import type { HotspotInfo, SceneInfo } from './map-query'
+import {
+  getAllSceneIds,
+  getSceneInfo,
+  type HotspotInfo,
+  type SceneInfo,
+} from './map-query'
 import {
   formatClickHotspotToolResult,
   formatNoBrowserSessionResult,
@@ -61,7 +66,11 @@ describe('selectClickHotspotCandidate', () => {
     const selected = selectClickHotspotCandidate({
       info: sceneInfo([
         hotspot({ castId: 7, targetSceneId: 105001 }),
-        hotspot({ castId: 8, targetSceneId: null, actionType: 'IncrementState' }),
+        hotspot({
+          castId: 8,
+          targetSceneId: null,
+          actionType: 'IncrementState',
+        }),
       ]),
       hotspotIndex: 1,
     })
@@ -77,7 +86,11 @@ describe('selectClickHotspotCandidate', () => {
     const selected = selectClickHotspotCandidate({
       info: sceneInfo([
         hotspot({ castId: 7, targetSceneId: 105001 }),
-        hotspot({ castId: 8, targetSceneId: null, actionType: 'IncrementState' }),
+        hotspot({
+          castId: 8,
+          targetSceneId: null,
+          actionType: 'IncrementState',
+        }),
       ]),
       castId: 8,
     })
@@ -106,20 +119,20 @@ describe('selectClickHotspotCandidate', () => {
   })
 
   it('rejects missing selectors and missing candidates', () => {
-    expect(
-      selectClickHotspotCandidate({ info: sceneInfo([]) })
-    ).toMatchObject({ ok: false })
+    expect(selectClickHotspotCandidate({ info: sceneInfo([]) })).toMatchObject({
+      ok: false,
+    })
     expect(
       selectClickHotspotCandidate({
         info: sceneInfo([hotspot({ targetSceneId: 105001 })]),
         targetSceneId: 999999,
-      })
+      }),
     ).toMatchObject({ ok: false })
     expect(
       selectClickHotspotCandidate({
         info: sceneInfo([]),
         hotspotIndex: 3,
-      })
+      }),
     ).toMatchObject({ ok: false })
   })
 })
@@ -134,7 +147,7 @@ describe('formatClickHotspotToolResult', () => {
         currentSceneId: 105001,
         expectedSourceSceneId: 1050,
         expectedSceneId: 105001,
-      })
+      }),
     ).toEqual({
       isError: false,
       text: 'Hotspot 7 applied in browser. Current scene: 105001. Expected scene: 105001.',
@@ -150,7 +163,7 @@ describe('formatClickHotspotToolResult', () => {
         currentSceneId: 1050,
         expectedSourceSceneId: 1050,
         message: 'Hotspot 7 is inactive.',
-      })
+      }),
     ).toEqual({
       isError: true,
       text: 'Hotspot 7 did not apply. Outcome: hotspot_inactive. Current scene: 1050. Hotspot 7 is inactive.',
@@ -173,8 +186,8 @@ describe('toClickHotspotSelector', () => {
           castId: 0,
           bounds: { left: 100, right: 140, top: 20, bottom: 60 },
           targetSceneId: 105002,
-        })
-      )
+        }),
+      ),
     ).toEqual({
       castId: 0,
       bounds: { left: 100, right: 140, top: 20, bottom: 60 },
@@ -182,5 +195,24 @@ describe('toClickHotspotSelector', () => {
       gesture: 'MouseClick',
       targetSceneId: 105002,
     })
+  })
+})
+
+describe('MCP authored candidate discovery', () => {
+  it('uses the same ladder gating and gym trigger as the browser', () => {
+    expect(getAllSceneIds()).toHaveLength(1849)
+    expect(
+      getSceneInfo(415050)?.hotspots.find((h) => h.param1 === 421040)
+        ?.comparators,
+    ).toEqual([{ gameStateId: 1448, testType: 0, value: 0 }])
+    expect(
+      getSceneInfo(2510)?.hotspots.find((h) => h.param1 === 496)?.gesture,
+    ).toBe('Always')
+  })
+
+  it('keeps unresolved targets inspectable without routing through them', () => {
+    const room = getSceneInfo(2620)
+    expect(room?.hotspots.some((h) => h.targetSceneId === 262020)).toBe(true)
+    expect(room?.connectedScenes.some((s) => s.sceneId === 262020)).toBe(false)
   })
 })

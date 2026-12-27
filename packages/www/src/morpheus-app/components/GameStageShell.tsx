@@ -1,25 +1,45 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useLayoutEffect,
+} from 'react';
 import type {
-  Hotspot,
   MovieCast,
   Scene,
 } from '@soapbubble/morpheus-client/morpheus/casts/types';
 import { fetch as fetchScene } from '@soapbubble/morpheus-client/service/scene';
 import { isCastActive } from '@soapbubble/morpheus-client';
+import {
+  MediaRetryContext,
+  useStageRetries,
+} from 'morpheus/casts/hooks/useMediaRetry';
+import styles from './game-menu.module.css';
+import { LoadingIndicator } from './LoadingIndicator';
 import { isVisualSpecialCast } from 'morpheus/casts/matchers';
 import {
   resolveDiscoveryObservation,
   DISCOVERY_ENDING_SCENE_IDS,
 } from '@/lib/discovery';
+import type { SceneTransitionRequest } from 'morpheus/scene/types';
+import { authoredPanoramaAngleToRendererYaw } from 'morpheus/scene/panoramaCoordinates';
+import {
+  rotateBeforeTransition,
+  sceneExitUpdates,
+  stillCompletion,
+} from './stageTransition';
+import type { GameCommand } from '../hotspot/handleHotspotAction';
 import { isNavigableSceneTarget } from 'morpheus/scene/transitionTarget';
 
 import InteractiveStage, {
-  ExternalRotation,
   type StageInputController,
 } from '@/morpheus-app/components/InteractiveStage';
 import { DiscoverySummary } from '@/morpheus-app/cloud/CloudPlayerDetails';
+import { selectSoundVolume } from '../runtime/playerPreferences';
 import { GameMenu } from '@/morpheus-app/components/GameMenu';
 import { LivingSaveSlotManager } from '@/morpheus-app/components/save-slots/LivingSaveSlotManager';
 import useResponsiveSize from '@/morpheus-app/hooks/useResponsiveSize';
@@ -31,14 +51,20 @@ import type {
   ClickHotspotRequest,
   ClickHotspotResult,
 } from '@/lib/game-control-protocol';
-import { useAppDispatch, useAppSelector } from '@/morpheus-app/store/hooks';
+import {
+  useAppDispatch,
+  useAppSelector,
+  useAppStore,
+} from '@/morpheus-app/store/hooks';
 import { useOptionalLivingSaveCoordinator } from '@/morpheus-app/store/LivingSaveCoordinatorContext';
 import type { AppDispatch } from '@/morpheus-app/store/store';
-import { selectGamestatesAccessor } from '@/morpheus-app/store/slices/gamestateSlice';
+import {
+  selectGamestatesAccessor,
+  updateGamestate,
+} from '@/morpheus-app/store/slices/gamestateSlice';
 import { detachLivingSaveRuntime } from '@/morpheus-app/store/actions';
 import {
   activateScene,
-  activateScenePrune,
   scenePrefetched,
   selectActiveSceneId,
   selectSceneById,
@@ -55,9 +81,12 @@ import { selectLivingSaves } from '@/morpheus-app/store/slices/livingSavesSlice'
 import { useLivingSaveCheckpoint } from '@/morpheus-app/store/LivingSaveCheckpointContext';
 import {
   closeGameMenu,
+  openGameMenu,
+  showGameMenuSaveSlots,
   selectGameMenu,
 } from '@/morpheus-app/store/slices/gameMenuSlice';
 import type { LivingSaveSlotSummary } from '@/morpheus-app/store/slices/livingSavesSlice';
+import { summarizeHotspot } from '@/lib/game-control-protocol';
 import { getHotspotCandidates } from '@/morpheus-app/hotspot/hotspotEligibility';
 import type { ScenePresentationRequest } from 'morpheus/casts/presentation';
 import { captureStageFrame } from '@/morpheus-app/capture/captureStageFrame';
@@ -71,57 +100,19 @@ type PendingTransition = {
   scene: Scene;
   dissolve: boolean;
   startAngle?: number;
-  mode?: 'goBack';
+  detachRuntime: boolean;
   runtimeGeneration: number;
   checkpointOnReady: boolean;
 };
 
 type PresentingTransition = ScenePresentationRequest & {
+  checkpointOnReady?: boolean;
   dissolve: boolean;
   runtimeGeneration: number;
 };
 
 const DISSOLVE_DURATION_MS = 600;
 const PRESENTATION_TIMEOUT_MS = 5000;
-
-function getActionTypeName(type: number): string {
-  const ACTION_TYPES: Record<number, string> = {
-    0: 'ChangeScene',
-    1: 'DissolveTo',
-    2: 'IncrementState',
-    3: 'DecrementState',
-    4: 'GoBack',
-    5: 'Rotate',
-    6: 'HorizSlider',
-    7: 'VertSlider',
-    8: 'TwoAxisSlider',
-    9: 'SetStateTo',
-    10: 'ExchangeState',
-    11: 'CopyState',
-    12: 'ChangeCursor',
-    13: 'ReturnFromHelp',
-    14: 'NoAction',
-    15: 'Menu',
-    99: 'DoGameAction',
-  };
-  return ACTION_TYPES[type] ?? `Unknown(${type})`;
-}
-
-function getGestureName(gesture: number): string {
-  const GESTURES = [
-    'MouseDown',
-    'MouseUp',
-    'MouseClick',
-    'MouseEnter',
-    'MouseLeave',
-    'MouseNone',
-    'Always',
-    'SceneEnter',
-    'SceneExit',
-    'Rotation',
-  ];
-  return GESTURES[gesture] ?? `Unknown(${gesture})`;
-}
 
 export type GameStageShellProps = {
   mcpSessionName: string | null;
@@ -136,23 +127,26 @@ export const GameStageShell = ({
   onCurrentSceneChange,
   onReturnToTitle,
   sizing = 'viewport',
-  volume = 0.5,
+  volume = 1,
 }: GameStageShellProps) => {
+  const store = useAppStore();
+  const activation = useAppSelector((state) => state.scene.activation);
   const policy = useRuntimePolicy();
+  const media = useStageRetries();
   const livingSaveCoordinator = useOptionalLivingSaveCoordinator();
   const checkpointCoordinator = useLivingSaveCheckpoint();
 
+  const soundVolume = useAppSelector(selectSoundVolume);
   const gamestates = useAppSelector(selectGamestatesAccessor);
   const livingSaves = useAppSelector(selectLivingSaves);
   const gameMenu = useAppSelector(selectGameMenu);
   const stageInputControllerRef = useRef<StageInputController | null>(null);
   const runtimeGenerationRef = useRef(livingSaves.runtimeGeneration);
-  useEffect(() => {
-    runtimeGenerationRef.current = livingSaves.runtimeGeneration;
-  }, [livingSaves.runtimeGeneration]);
+
   const stageRootRef = useRef<HTMLDivElement>(null);
-  const { width, height, left, top } = useResponsiveSize(
+  const { width, height, left, top, touchControls } = useResponsiveSize(
     sizing === 'container' ? stageRootRef : undefined,
+    policy.mode !== 'tooling',
   );
   const dispatch: AppDispatch = useAppDispatch();
 
@@ -179,23 +173,7 @@ export const GameStageShell = ({
 
   const hotspots = useMemo((): HotspotState[] => {
     if (!activeScene) return [];
-    return getHotspotCandidates(activeScene).map((hotspot: Hotspot) => {
-      const actionType = getActionTypeName(hotspot.type);
-      const isSceneChange = hotspot.type === 0 || hotspot.type === 1;
-
-      return {
-        castId: hotspot.castId,
-        bounds: {
-          left: hotspot.rectLeft,
-          right: hotspot.rectRight,
-          top: hotspot.rectTop,
-          bottom: hotspot.rectBottom,
-        },
-        actionType,
-        gesture: getGestureName(hotspot.gesture),
-        targetSceneId: isSceneChange ? hotspot.param1 : null,
-      };
-    });
+    return getHotspotCandidates(activeScene).map(summarizeHotspot);
   }, [activeScene]);
 
   const [pendingTransition, setPendingTransition] =
@@ -207,11 +185,40 @@ export const GameStageShell = ({
   const transitionInProgressRef = useRef(false);
   const transitionTokenRef = useRef(0);
   const committedTransitionSceneIdRef = useRef<number | null>(null);
+  const queuedTransitionRef = useRef<{
+    activation: number;
+    request: SceneTransitionRequest;
+  } | null>(null);
   const lastPushedSceneIdRef = useRef<number | null>(null);
   const stageCaptureSourceRef = useRef<HTMLDivElement>(null);
   const dissolveOverlayRef = useRef<HTMLCanvasElement>(null);
   const dissolveFrameRef = useRef<number | null>(null);
   const dissolveCleanupRef = useRef<number | null>(null);
+  // A replacement slot invalidates source sweeps, pending loads, queued
+  // completions and dissolve callbacks, even if the new scene ID is identical.
+  useLayoutEffect(() => {
+    if (runtimeGenerationRef.current === livingSaves.runtimeGeneration) return;
+    runtimeGenerationRef.current = livingSaves.runtimeGeneration;
+    ++transitionTokenRef.current;
+    transitionInProgressRef.current = false;
+    committedTransitionSceneIdRef.current = null;
+    queuedTransitionRef.current = null;
+    presentingTransitionRef.current = null;
+    setPendingTransition(null);
+    setPresentingTransition(null);
+    setTransitionActive(false);
+    if (dissolveFrameRef.current !== null)
+      cancelAnimationFrame(dissolveFrameRef.current);
+    if (dissolveCleanupRef.current !== null)
+      clearTimeout(dissolveCleanupRef.current);
+    const overlay = dissolveOverlayRef.current;
+    if (overlay) {
+      overlay.dataset.transitionState = 'idle';
+      overlay.style.transition = 'none';
+      overlay.style.opacity = '0';
+      overlay.style.pointerEvents = 'none';
+    }
+  }, [livingSaves.runtimeGeneration]);
   const [visiblePresentation, setVisiblePresentation] = useState<{
     sceneId: number;
     generation: number;
@@ -219,7 +226,7 @@ export const GameStageShell = ({
     assets: string[];
   } | null>(null);
   const presentationKeyRef = useRef('');
-  const visibleAssets = useMemo(
+  const visibleCasts = useMemo(
     () =>
       activeScene && gamestates
         ? activeScene.casts
@@ -228,20 +235,25 @@ export const GameStageShell = ({
                 cast.__t === 'PanoCast' || isVisualSpecialCast(cast),
             )
             .filter((cast) => isCastActive({ cast, gamestates }))
-            .map((cast) => cast.fileName)
-            .filter(Boolean)
+            .filter((cast) => !!cast.fileName)
         : [],
     [activeScene, gamestates],
   );
+  const visibleAssets = useMemo(
+    () => visibleCasts.map((cast) => cast.fileName),
+    [visibleCasts],
+  );
   const presentationKey = JSON.stringify([
+    activation,
     activeSceneId,
     livingSaves.runtimeGeneration,
-    visibleAssets,
+    visibleCasts.map((cast) => cast.castId),
   ]);
   // A resumed scene (and a changed conditional cast) needs fresh compositor evidence too.
   useEffect(() => {
     if (
       !activeSceneId ||
+      transitionInProgressRef.current ||
       pendingTransition ||
       presentingTransition ||
       transitionActive ||
@@ -389,13 +401,6 @@ export const GameStageShell = ({
     [],
   );
 
-  const handleRotationChange = useCallback(
-    (nextRotation: ExternalRotation) => {
-      dispatch(setRotation(nextRotation));
-    },
-    [dispatch],
-  );
-
   const handleStableAction = useCallback(() => {
     void checkpointCoordinator?.requestCheckpoint(runtimeGenerationRef.current);
   }, [checkpointCoordinator]);
@@ -420,7 +425,8 @@ export const GameStageShell = ({
   );
 
   const getState = useCallback(() => {
-    const internalX = (rotation.yaw3600 / 3600) * 3072;
+    const internalX =
+      (authoredPanoramaAngleToRendererYaw(rotation.yaw3600) / 3600) * 3072;
     const offsetX = Math.floor((internalX % 3072) / 24) * 24;
     return {
       sceneId: activeScene?.sceneId ?? 0,
@@ -434,72 +440,162 @@ export const GameStageShell = ({
   }, [activeScene?.sceneId, rotation, hotspots]);
 
   const handleSceneTransition = useCallback(
-    async ({
-      sceneId,
-      dissolve,
-      startAngle,
-      mode,
-      checkpointOnReady = true,
-      detachRuntime = false,
-    }: {
-      sceneId: number;
-      dissolve: boolean;
-      startAngle?: number;
-      mode?: 'goBack';
-      checkpointOnReady?: boolean;
-      detachRuntime?: boolean;
-    }): Promise<boolean> => {
-      if (!isNavigableSceneTarget(sceneId)) {
+    async (
+      request: SceneTransitionRequest & {
+        checkpointOnReady?: boolean;
+        detachRuntime?: boolean;
+      },
+    ): Promise<boolean> => {
+      const {
+        sceneId,
+        dissolve,
+        startAngle,
+        sweep,
+        sourceCastId,
+        checkpointOnReady = true,
+        detachRuntime = false,
+      } = request;
+      const live = store.getState();
+      if (
+        !activeScene ||
+        !isNavigableSceneTarget(sceneId) ||
+        live.scene.activation !== activation ||
+        live.livingSaves.runtimeGeneration !== livingSaves.runtimeGeneration
+      )
         return false;
-      }
+      if (
+        sourceCastId !== undefined &&
+        !activeScene.casts.some(
+          (cast) =>
+            cast.castId === sourceCastId &&
+            isCastActive({ cast, gamestates: selectGamestatesAccessor(live) }),
+        )
+      )
+        return false;
+
       if (transitionInProgressRef.current) {
-        return false;
+        // Entry and short clips can finish under the incoming cover. An
+        // outgoing scene's late completion must never preempt that arrival.
+        if (
+          committedTransitionSceneIdRef.current !== activeScene.sceneId ||
+          queuedTransitionRef.current ||
+          detachRuntime
+        )
+          return false;
+        queuedTransitionRef.current = { activation, request };
+        return true;
       }
+
+      const token = ++transitionTokenRef.current;
+      const generation = live.livingSaves.runtimeGeneration;
+      const current = () =>
+        token === transitionTokenRef.current &&
+        store.getState().livingSaves.runtimeGeneration === generation &&
+        store.getState().scene.activation === activation;
       transitionInProgressRef.current = true;
       setTransitionActive(true);
       committedTransitionSceneIdRef.current = null;
-      let transitionGeneration = runtimeGenerationRef.current;
-
+      presentingTransitionRef.current = null;
+      setPresentingTransition(null);
+      let prepared = false;
       try {
         const targetScene = await fetchScene(sceneId);
-        if (runtimeGenerationRef.current !== transitionGeneration) {
-          transitionInProgressRef.current = false;
-          setTransitionActive(false);
-          return false;
-        }
-        if (!targetScene) {
-          transitionInProgressRef.current = false;
-          setTransitionActive(false);
-          return false;
-        }
-        if (detachRuntime) {
-          transitionGeneration += 1;
-          runtimeGenerationRef.current = transitionGeneration;
-          dispatch(
-            detachLivingSaveRuntime({
-              runtimeGeneration: transitionGeneration,
-            }),
+        if (!current() || !targetScene) return false;
+        if (sweep) {
+          await rotateBeforeTransition(
+            live.rotation.current,
+            sweep,
+            current,
+            (view) => dispatch(setRotation(view)),
           );
+          if (!current()) return false;
+        }
+        if (!detachRuntime) {
+          for (const update of sceneExitUpdates(
+            activeScene,
+            selectGamestatesAccessor(store.getState()),
+          )) {
+            dispatch(updateGamestate(update));
+          }
         }
         setPendingTransition({
-          token: ++transitionTokenRef.current,
+          token,
           sceneId,
           scene: targetScene,
           dissolve,
           startAngle,
-          mode,
-          runtimeGeneration: transitionGeneration,
+          detachRuntime,
+          runtimeGeneration: generation,
           checkpointOnReady,
         });
+        prepared = true;
         return true;
-      } catch {
-        transitionInProgressRef.current = false;
-        setTransitionActive(false);
+      } catch (error) {
+        console.error(`Unable to prepare scene ${sceneId}`, error);
         return false;
+      } finally {
+        if (!prepared && current()) {
+          transitionInProgressRef.current = false;
+          setTransitionActive(false);
+        }
       }
     },
-    [dispatch],
+    [activation, activeScene, dispatch, livingSaves.runtimeGeneration, store],
   );
+
+  const handleGameCommand = useCallback(
+    (command: GameCommand) => {
+      if (command === 'newGame' || command === 'quit') {
+        onReturnToTitle?.();
+        return;
+      }
+      if (!policy.menus) return;
+      if (command === 'saveGame') handleStableAction();
+      dispatch(openGameMenu());
+      dispatch(showGameMenuSaveSlots());
+    },
+    [dispatch, handleStableAction, onReturnToTitle, policy.menus],
+  );
+
+  const completedStills = useRef(new Set<number>());
+  useLayoutEffect(() => {
+    completedStills.current.clear();
+  }, [activation]);
+  useEffect(() => {
+    if (transitionActive || transitionInProgressRef.current || !activeScene)
+      return;
+    const queued = queuedTransitionRef.current;
+    if (queued) {
+      queuedTransitionRef.current = null;
+      if (queued.activation === activation) {
+        void handleSceneTransition(queued.request);
+        return;
+      }
+    }
+    if (
+      !visiblePresentation ||
+      visiblePresentation.token !== transitionTokenRef.current ||
+      visiblePresentation.sceneId !== activeScene.sceneId ||
+      presentationKeyRef.current !== presentationKey
+    )
+      return;
+    const next = stillCompletion(activeScene, gamestates);
+    if (
+      next?.sourceCastId === undefined ||
+      completedStills.current.has(next.sourceCastId)
+    )
+      return;
+    completedStills.current.add(next.sourceCastId);
+    void handleSceneTransition(next);
+  }, [
+    activation,
+    activeScene,
+    gamestates,
+    handleSceneTransition,
+    presentationKey,
+    transitionActive,
+    visiblePresentation,
+  ]);
 
   const reportCurrentScene = useCallback(
     (sceneId: number) => {
@@ -514,7 +610,11 @@ export const GameStageShell = ({
 
   const commitPendingTransition = useCallback(
     (transition: PendingTransition) => {
-      if (transition.runtimeGeneration !== runtimeGenerationRef.current) {
+      if (transition.token !== transitionTokenRef.current) return;
+      if (
+        transition.runtimeGeneration !==
+        store.getState().livingSaves.runtimeGeneration
+      ) {
         setPendingTransition(null);
         transitionInProgressRef.current = false;
         setTransitionActive(false);
@@ -560,37 +660,38 @@ export const GameStageShell = ({
         overlay.style.pointerEvents = 'none';
       }
 
-      if (transition.startAngle !== undefined) {
+      if (transition.detachRuntime) {
+        runtimeGenerationRef.current += 1;
+        dispatch(
+          detachLivingSaveRuntime({
+            runtimeGeneration: runtimeGenerationRef.current,
+          }),
+        );
+      } else {
         dispatch(
           seedRotationFromTransition({
-            yaw3600: transition.startAngle,
+            yaw3600:
+              transition.startAngle ??
+              store.getState().rotation.current.yaw3600,
             pitch: 0,
           }),
         );
       }
       dispatch(scenePrefetched(transition.scene));
-      if (transition.mode === 'goBack') {
-        dispatch(activateScenePrune(transition.sceneId));
-      } else {
-        dispatch(activateScene(transition.sceneId));
-      }
+      dispatch(activateScene(transition.sceneId));
       setPendingTransition(null);
       const presentation = {
         sceneId: transition.sceneId,
         token: transition.token,
         dissolve: transition.dissolve,
-        runtimeGeneration: transition.runtimeGeneration,
+        runtimeGeneration: runtimeGenerationRef.current,
+        checkpointOnReady: transition.checkpointOnReady,
       };
       presentingTransitionRef.current = presentation;
       setPresentingTransition(presentation);
       reportCurrentScene(transition.sceneId);
-      if (transition.checkpointOnReady) {
-        void checkpointCoordinator?.requestCheckpoint(
-          transition.runtimeGeneration,
-        );
-      }
     },
-    [checkpointCoordinator, dispatch, reportCurrentScene],
+    [dispatch, reportCurrentScene, store],
   );
 
   const handleSceneAssetsReady = useCallback(
@@ -607,6 +708,7 @@ export const GameStageShell = ({
     (presentation: ScenePresentationRequest) => {
       if (
         !presentingTransition ||
+        presentation.token !== transitionTokenRef.current ||
         presentation.token !== presentingTransition.token ||
         presentation.sceneId !== presentingTransition.sceneId
       ) {
@@ -615,11 +717,7 @@ export const GameStageShell = ({
 
       // This exact renderer callback already proves the active scene/assets;
       // avoid starting a second resume-style presentation after its cover clears.
-      presentationKeyRef.current = JSON.stringify([
-        presentation.sceneId,
-        presentingTransition.runtimeGeneration,
-        visibleAssets,
-      ]);
+      presentationKeyRef.current = presentationKey;
       presentingTransitionRef.current = null;
       setPresentingTransition(null);
       const overlay = dissolveOverlayRef.current;
@@ -629,6 +727,14 @@ export const GameStageShell = ({
       const shouldDissolve = presentingTransition.dissolve && !reduceMotion;
       const releaseTransition = () => {
         if (presentation.token !== transitionTokenRef.current) return;
+        if (
+          presentingTransition.checkpointOnReady &&
+          !queuedTransitionRef.current
+        ) {
+          void checkpointCoordinator?.requestCheckpoint(
+            presentingTransition.runtimeGeneration,
+          );
+        }
         setVisiblePresentation({
           sceneId: presentation.sceneId,
           token: presentation.token,
@@ -666,28 +772,38 @@ export const GameStageShell = ({
         }
       });
     },
-    [presentingTransition, visibleAssets],
+    [
+      checkpointCoordinator,
+      presentationKey,
+      presentingTransition,
+      visibleAssets,
+    ],
   );
 
-  // Fallback: don't block forever if a cast never reaches "ready"
+  // Keep the timeout for stalled readiness signals. A known failed asset
+  // instead retains the outgoing surface until the player retries.
   useEffect(() => {
-    if (!pendingTransition) return;
+    if (!pendingTransition || media.failed) return;
 
     const timeoutId = setTimeout(() => {
       commitPendingTransition(pendingTransition);
     }, 5000);
 
     return () => clearTimeout(timeoutId);
-  }, [commitPendingTransition, pendingTransition]);
+  }, [commitPendingTransition, media.failed, pendingTransition]);
 
   useEffect(() => {
-    if (!presentingTransition) return;
+    if (!presentingTransition || media.failed) return;
 
     const token = presentingTransition.token;
     const timeoutId = window.setTimeout(() => {
       if (presentingTransitionRef.current?.token !== token) {
         return;
       }
+      console.error(
+        'Timed out waiting for the game to draw scene',
+        presentingTransition.sceneId,
+      );
       presentingTransitionRef.current = null;
       setPresentingTransition(null);
       const overlay = dissolveOverlayRef.current;
@@ -702,7 +818,7 @@ export const GameStageShell = ({
     }, PRESENTATION_TIMEOUT_MS);
 
     return () => window.clearTimeout(timeoutId);
-  }, [presentingTransition]);
+  }, [media.failed, presentingTransition]);
 
   const handleLoadScene = useCallback(
     async (sceneId: number) => {
@@ -744,7 +860,7 @@ export const GameStageShell = ({
       const currentSceneId =
         activeSceneIdRef.current ?? activeScene?.sceneId ?? 0;
 
-      if (!clickHotspot || transitionInProgressRef.current) {
+      if (!clickHotspot || media.failed || transitionInProgressRef.current) {
         return {
           requestId: request.requestId,
           outcome: 'stage_not_ready',
@@ -820,7 +936,7 @@ export const GameStageShell = ({
         sceneTransition: result.actionResult.sceneTransition,
       };
     },
-    [activeScene?.sceneId, waitForScene],
+    [activeScene?.sceneId, media.failed, waitForScene],
   );
 
   useGameControl({
@@ -852,10 +968,10 @@ export const GameStageShell = ({
           alignItems: 'center',
           justifyContent: 'center',
           backgroundColor: '#000',
-          color: '#fff',
+          position: 'relative',
         }}
       >
-        Loading...
+        <LoadingIndicator />
       </div>
     );
   }
@@ -864,6 +980,7 @@ export const GameStageShell = ({
     <div
       ref={stageRootRef}
       data-current-scene={activeScene.sceneId}
+      data-touch-controls={touchControls}
       style={{
         width: sizing === 'container' ? '100%' : '100vw',
         height: sizing === 'container' ? '100%' : '100vh',
@@ -876,38 +993,59 @@ export const GameStageShell = ({
         ref={stageCaptureSourceRef}
         style={{ position: 'absolute', inset: 0 }}
       >
-        <InteractiveStage
-          stageScenes={stageScenes}
-          activeScene={activeScene}
-          pendingScenes={pendingScenes}
-          gamestates={gamestates}
-          width={width}
-          height={height}
-          left={left}
-          top={top}
-          volume={volume}
-          onRotationChange={handleRotationChange}
-          rotation={rotation}
-          onTransition={handleSceneTransition}
-          onSceneAssetsReady={handleSceneAssetsReady}
-          presentation={presentingTransition ?? undefined}
-          onScenePresented={handleScenePresented}
-          onHarnessClickReady={handleHarnessClickReady}
-          inputEnabled={
-            livingSaves.bootstrapPhase === 'ready' &&
-            livingSaves.operation === null &&
-            !transitionActive &&
-            !gameMenu.open
-          }
-          onStableAction={handleStableAction}
-          onInputControllerReady={handleInputControllerReady}
-          skipSceneEntryGeneration={
-            livingSaves.skipSceneEntryActions
-              ? livingSaves.runtimeGeneration
-              : null
-          }
-        />
+        <MediaRetryContext.Provider value={media.register}>
+          <InteractiveStage
+            touchControls={!!touchControls}
+            stageScenes={stageScenes}
+            activeScene={activeScene}
+            pendingScenes={pendingScenes}
+            gamestates={gamestates}
+            width={width}
+            height={height}
+            left={left}
+            top={top}
+            key={livingSaves.runtimeGeneration}
+            volume={volume * soundVolume}
+            onGameCommand={handleGameCommand}
+            rotation={rotation}
+            onTransition={handleSceneTransition}
+            onSceneAssetsReady={handleSceneAssetsReady}
+            presentation={presentingTransition ?? undefined}
+            onScenePresented={handleScenePresented}
+            onHarnessClickReady={handleHarnessClickReady}
+            inputEnabled={
+              livingSaves.bootstrapPhase === 'ready' &&
+              livingSaves.operation === null &&
+              !transitionActive &&
+              !media.failed &&
+              !gameMenu.open
+            }
+            onStableAction={handleStableAction}
+            onInputControllerReady={handleInputControllerReady}
+            skipSceneEntryGeneration={
+              livingSaves.skipSceneEntryActions
+                ? livingSaves.runtimeGeneration
+                : null
+            }
+          />
+        </MediaRetryContext.Provider>
       </div>
+      {!media.failed &&
+        (pendingTransition || presentingTransition) &&
+        policy.mode !== 'tooling' && <LoadingIndicator />}
+      {media.failed && (
+        <div className={styles.mediaIssue} role="alert">
+          <span>Part of this scene couldn’t load.</span>
+          <button type="button" onClick={media.retry}>
+            Retry
+          </button>
+          {onReturnToTitle && (
+            <button type="button" onClick={onReturnToTitle}>
+              Return to Title
+            </button>
+          )}
+        </div>
+      )}
       <canvas
         ref={dissolveOverlayRef}
         data-testid="scene-dissolve-overlay"
@@ -942,6 +1080,10 @@ export const GameStageShell = ({
           }
           onBeforeOpen={() => {
             stageInputControllerRef.current?.cancelGesture();
+          }}
+          onVisit={(sceneId) => {
+            dispatch(closeGameMenu());
+            void handleSceneTransition({ sceneId, dissolve: true });
           }}
           onReturnToTitle={() => onReturnToTitle?.()}
         />

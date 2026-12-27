@@ -4,7 +4,13 @@ Catalog version **2** measures **518 reviewed content units**: panorama/location
 
 ## Authored evidence and counting choices
 
-The approved audit is [discovery-2d-audit/README.md](discovery-2d-audit/README.md); [proposed-units.md](discovery-2d-audit/proposed-units.md) lists every reviewed unit, and the scene inventory accounts for all 1,844 authored records including scene 0. The authored map SHA-256 is `8504cc0dc7f18afe3f77c1b13c553a3bd040993158aef92fe4f848dfb54cc094`. Actual original-media dimensions, authored placement, frame range, asset identity, linked interactions, and explicit user review ground membership and grouping. Converter output dimensions are not reliable inclusion evidence.
+The approved audit is [discovery-2d-audit/README.md](discovery-2d-audit/README.md); [proposed-units.md](discovery-2d-audit/proposed-units.md) lists every reviewed unit, and its original inventory accounts for 1,844 authored scene records including scene 0. The reviewed grouping retains the map SHA-256 `8504cc0dc7f18afe3f77c1b13c553a3bd040993158aef92fe4f848dfb54cc094`. Actual original-media dimensions, authored placement, frame range, asset identity, linked interactions, and explicit user review ground membership and grouping. Converter output dimensions are not reliable inclusion evidence.
+
+The current inventory includes six restored credit segments, 100208–100210
+and 895059–895061, for 1,850 records including scene 0. The catalog tracks
+the current source in `inventoryMapDigest` and the approved grouping in
+`mapDigest`. Both credit rolls remain excluded from discovery. The Swift
+calculator and web runtime still share all 518 units.
 
 | Section | Panorama/location families | Added 2D content | Total |
 | --- | ---: | ---: | ---: |

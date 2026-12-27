@@ -22,6 +22,8 @@ describe('gamePhaseReducer', () => {
 
   it('allows a failed intro to start the prepared game or return to title', () => {
     expect(gamePhaseReducer('intro', { type: 'start-failed' })).toBe('error');
+    expect(gamePhaseReducer('error', { type: 'retry-intro' })).toBe('intro');
+    expect(gamePhaseReducer('stage', { type: 'retry-intro' })).toBe('stage');
     expect(gamePhaseReducer('error', { type: 'game-ready' })).toBe('stage');
     expect(gamePhaseReducer('error', { type: 'return-to-title' })).toBe(
       'title',

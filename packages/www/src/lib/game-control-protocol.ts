@@ -3,6 +3,12 @@
  * the MCP server and the browser game client.
  */
 
+import {
+  ACTION_TYPES,
+  GESTURES,
+} from '../../../morpheus/client/js/morpheus/constants'
+import type { Hotspot } from 'morpheus/casts/types'
+
 // Message types from MCP to Browser
 export type MCPToBrowserMessage =
   | { type: 'LOAD_SCENE'; payload: { sceneId: number } }
@@ -38,6 +44,28 @@ export type ClickHotspotMatchedHotspot = {
   actionType: string
   gesture: string
   targetSceneId: number | null
+}
+
+export function summarizeHotspot(hotspot: Hotspot): ClickHotspotMatchedHotspot {
+  const actionType = ACTION_TYPES[hotspot.type] ?? `Unknown(${hotspot.type})`
+  const gesture = GESTURES[hotspot.gesture] ?? `Unknown(${hotspot.gesture})`
+  const targetSceneId =
+    actionType === 'ChangeScene' || actionType === 'DissolveTo'
+      ? hotspot.param1
+      : null
+
+  return {
+    castId: hotspot.castId,
+    bounds: {
+      left: hotspot.rectLeft,
+      right: hotspot.rectRight,
+      top: hotspot.rectTop,
+      bottom: hotspot.rectBottom,
+    },
+    actionType,
+    gesture,
+    targetSceneId,
+  }
 }
 
 export type ClickHotspotResult = {
@@ -87,7 +115,7 @@ export type LivingSaveDiagnostics = {
   slots: [
     LivingSaveDiagnosticSlot,
     LivingSaveDiagnosticSlot,
-    LivingSaveDiagnosticSlot
+    LivingSaveDiagnosticSlot,
   ]
 }
 
@@ -161,7 +189,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function hasOnlyKeys(
   value: Record<string, unknown>,
-  keys: readonly string[]
+  keys: readonly string[],
 ): boolean {
   const allowed = new Set(keys)
   return Object.keys(value).every((key) => allowed.has(key))
@@ -210,19 +238,19 @@ function isMatchedHotspot(value: unknown): value is ClickHotspotMatchedHotspot {
 }
 
 function isDiagnosticSlotId(
-  value: unknown
+  value: unknown,
 ): value is LivingSaveDiagnosticSlotId {
   return value === 'slot-1' || value === 'slot-2' || value === 'slot-3'
 }
 
 function isNullableDiagnosticSlotId(
-  value: unknown
+  value: unknown,
 ): value is LivingSaveDiagnosticSlotId | null {
   return value === null || isDiagnosticSlotId(value)
 }
 
 function isSaveHealth(
-  value: unknown
+  value: unknown,
 ): value is LivingSaveDiagnostics['saveHealth'] {
   return (
     value === 'idle' ||
@@ -234,7 +262,7 @@ function isSaveHealth(
 }
 
 function isUnloadableReason(
-  value: unknown
+  value: unknown,
 ): value is LivingSaveDiagnosticSlot['unloadableReason'] {
   return (
     value === null ||
@@ -262,7 +290,7 @@ function isNullableString(value: unknown): value is string | null {
 }
 
 function isLivingSaveDiagnosticSlot(
-  value: unknown
+  value: unknown,
 ): value is LivingSaveDiagnosticSlot {
   if (!isRecord(value)) return false
   return (
@@ -273,7 +301,7 @@ function isLivingSaveDiagnosticSlot(
       'savedAt',
       'sceneId',
       'resumePointId',
-      'unloadableReason'
+      'unloadableReason',
     ]) &&
     isDiagnosticSlotId(value.slotId) &&
     (value.state === 'empty' ||
@@ -288,7 +316,7 @@ function isLivingSaveDiagnosticSlot(
 }
 
 export function isLivingSaveDiagnostics(
-  value: unknown
+  value: unknown,
 ): value is LivingSaveDiagnostics {
   if (!isRecord(value) || !Array.isArray(value.slots)) return false
   if (value.slots.length !== 3) return false
@@ -301,7 +329,7 @@ export function isLivingSaveDiagnostics(
       'catalogRevision',
       'saveHealth',
       'failureReason',
-      'slots'
+      'slots',
     ]) &&
     isNullableDiagnosticSlotId(value.activeSlotId) &&
     isNonNegativeInteger(value.catalogRevision) &&
@@ -324,7 +352,7 @@ function isRotation(value: unknown): value is BrowserGameState['rotation'] {
 }
 
 function isBrowserHotspot(
-  value: unknown
+  value: unknown,
 ): value is BrowserGameState['hotspots'][number] {
   if (!isRecord(value)) return false
   return (
@@ -333,7 +361,7 @@ function isBrowserHotspot(
       'bounds',
       'actionType',
       'gesture',
-      'targetSceneId'
+      'targetSceneId',
     ]) &&
     isNumber(value.castId) &&
     isBounds(value.bounds) &&
@@ -368,7 +396,9 @@ function isClickHotspotOutcome(value: unknown): value is ClickHotspotOutcome {
   )
 }
 
-function isObservedChanges(value: unknown): value is ClickHotspotObservedChange[] {
+function isObservedChanges(
+  value: unknown,
+): value is ClickHotspotObservedChange[] {
   if (!Array.isArray(value)) return false
   return value.every((change) => {
     if (!isRecord(change)) return false
@@ -376,9 +406,9 @@ function isObservedChanges(value: unknown): value is ClickHotspotObservedChange[
   })
 }
 
-function isSceneTransition(value: unknown): value is NonNullable<
-  ClickHotspotResult['sceneTransition']
-> {
+function isSceneTransition(
+  value: unknown,
+): value is NonNullable<ClickHotspotResult['sceneTransition']> {
   if (!isRecord(value)) return false
   return (
     isNumber(value.sceneId) &&
@@ -389,7 +419,7 @@ function isSceneTransition(value: unknown): value is NonNullable<
 }
 
 export function isClickHotspotResult(
-  value: unknown
+  value: unknown,
 ): value is ClickHotspotResult {
   if (!isRecord(value)) return false
   return (

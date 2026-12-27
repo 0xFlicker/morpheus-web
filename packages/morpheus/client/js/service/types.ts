@@ -1,6 +1,4 @@
-import {
-  Cast,
-  Scene,
+import type {
   UnresolvedScene,
   MovieSpecialCast,
   Hotspot,
@@ -8,12 +6,8 @@ import {
   PanoCast,
   SoundCast,
   ControlledMovieCast,
-  ControlledMovieCallback,
   Gamestate,
-  Morpheus,
-  Comparator,
   MovieCast,
-  SupportedSoundCasts,
 } from 'morpheus/casts/types'
 
 type MorpheusMapTypes =
@@ -45,9 +39,6 @@ export type MorpheusMapDataTypes =
   | NamedMorpheusMapTypes<'SoundCast', SoundCast>
   | NamedMorpheusMapTypes<'ControlledMovieCast', ControlledMovieCast>
   | NamedMorpheusMapTypes<'MovieCast', MovieCast>
+  | NamedMorpheusMapTypes<'PreloadCast', MovieCast>
 
-export type MorpheusMap<M extends MorpheusMapDataTypes = MorpheusMapDataTypes> =
-  {
-    type: M['type']
-    data: M['data']
-  }
+export type MorpheusMap = MorpheusMapDataTypes

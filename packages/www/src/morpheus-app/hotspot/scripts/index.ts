@@ -12,17 +12,31 @@ import * as drums from './drums';
 export type ScriptResult = {
   gamestateUpdates: Array<{ stateId: number; value: number }>;
   sceneTransition?: { sceneId: number; dissolve: boolean; startAngle?: number };
+  playFrame?: { castId: number; frame: number };
   allDone: boolean;
 };
 
-export type ScriptExecute = (
-  hotspot: Hotspot,
-  gamestates: GamestatesAccessor,
-) => ScriptResult;
+// The original scripts keep counters for one game, independent of the save's
+// visible states. Never share them between slots, explorers, or preview tools.
+export function createScriptState() {
+  return {
+    ingredients: 0,
+    drumSequence: drums.newSequence(),
+  };
+}
 
-export type ScriptModule = {
+export type ScriptContext = {
+  state: ReturnType<typeof createScriptState>;
+  mouseIsDown: boolean;
+};
+
+type ScriptModule = {
   id: number;
-  execute: ScriptExecute;
+  execute: (
+    hotspot: Hotspot,
+    gamestates: GamestatesAccessor,
+    context: ScriptContext,
+  ) => ScriptResult;
 };
 
 const scripts: ScriptModule[] = [

@@ -3,6 +3,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef } from 'react'
 import createCanvas from 'utils/canvas'
 import { CanvasTexture } from 'three'
 import { DST_WIDTH, DST_HEIGHT } from 'morpheus/constants'
+import type { Renderable } from '../components/Canvas'
 import type { PanoAnim } from '../types'
 import {
   getPanoAnimationFrameSignature,
@@ -22,10 +23,14 @@ interface PanoChunk {
 export default function usePanoChunk(
   img: HTMLImageElement | undefined,
   offsetX: number,
-  animationLayers: readonly PanoAnimationMediaLayer[] = []
+  animationLayers: readonly PanoAnimationMediaLayer[],
+  controls: readonly Renderable[]
 ): PanoChunk {
   const scale = img ? img.naturalWidth / 2048 : 1
-  if (img && (!(scale === 1 || scale === 2) || img.naturalHeight !== 1024 * scale)) {
+  if (
+    img &&
+    (!(scale === 1 || scale === 2) || img.naturalHeight !== 1024 * scale)
+  ) {
     throw new Error('Unsupported panorama atlas dimensions')
   }
   const canvas = useMemo(
@@ -52,8 +57,28 @@ export default function usePanoChunk(
       })
       const ctx = fullPano.getContext('2d')
       if (ctx) {
-        ctx.drawImage(img, 0, 0, 2048 * scale, 512 * scale, 0, 0, 2048 * scale, 512 * scale)
-        ctx.drawImage(img, 0, 512 * scale, 1024 * scale, 512 * scale, 2048 * scale, 0, 1024 * scale, 512 * scale)
+        ctx.drawImage(
+          img,
+          0,
+          0,
+          2048 * scale,
+          512 * scale,
+          0,
+          0,
+          2048 * scale,
+          512 * scale
+        )
+        ctx.drawImage(
+          img,
+          0,
+          512 * scale,
+          1024 * scale,
+          512 * scale,
+          2048 * scale,
+          0,
+          1024 * scale,
+          512 * scale
+        )
         return fullPano
       }
     }
@@ -80,15 +105,15 @@ export default function usePanoChunk(
       drawPanoAnimationFrame(dstContext, media, cast, offsetX)
     }
 
+    for (const draw of controls) draw(dstContext)
     texture.needsUpdate = true
-  }, [animationLayers, canvas, offsetX, scale, sourceCanvas, texture])
+  }, [controls, animationLayers, canvas, offsetX, scale, sourceCanvas, texture])
 
   useLayoutEffect(() => () => texture?.dispose(), [texture])
 
   const frameSignatureRef = useRef('')
   useLayoutEffect(() => {
-    frameSignatureRef.current =
-      getPanoAnimationFrameSignature(animationLayers)
+    frameSignatureRef.current = getPanoAnimationFrameSignature(animationLayers)
     drawChunk()
   }, [animationLayers, drawChunk, img, offsetX])
 
@@ -101,5 +126,5 @@ export default function usePanoChunk(
     drawChunk()
   }, [animationLayers, drawChunk])
 
-  return { texture, updateAnimationFrames }
+  return { texture: sourceCanvas ? texture : undefined, updateAnimationFrames }
 }
