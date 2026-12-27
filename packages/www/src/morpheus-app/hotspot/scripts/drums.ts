@@ -1,57 +1,43 @@
 import type { Hotspot } from 'morpheus/casts/types';
 import type { GamestatesAccessor } from '@/morpheus-app/store/slices/gamestateSlice';
-import type { ScriptResult } from './index';
-
-const NUM_OF_DRUMS = 8;
-let numOfBeats = 0;
-let lastHotspotId: number | null = null;
-let lastDrum = -1;
+import type { ScriptContext, ScriptResult } from './index';
 
 export const id = 1007;
 
-function reset() {
-  numOfBeats = 0;
-  lastHotspotId = null;
-  lastDrum = -1;
+export function newSequence() {
+  return { beats: 0, lastHotspot: null as Hotspot | null, lastDrum: -1 };
 }
 
-function createResult(hotspot: Hotspot): ScriptResult {
-  return {
+export function execute(
+  hotspot: Hotspot,
+  _gamestates: GamestatesAccessor,
+  { state, mouseIsDown }: ScriptContext,
+): ScriptResult {
+  const result: ScriptResult = {
     gamestateUpdates: [],
     allDone: !hotspot.defaultPass,
   };
-}
-
-export function execute(hotspot: Hotspot, _gamestates: GamestatesAccessor): ScriptResult {
-  const result = createResult(hotspot);
-
-  if (lastHotspotId === hotspot.castId) {
-    return result;
-  }
-  lastHotspotId = hotspot.castId;
-
-  const currentDrum = hotspot.param3 - 1;
-  if (lastDrum === -1 || currentDrum === (lastDrum + 1) % NUM_OF_DRUMS) {
-    lastDrum = currentDrum;
-  } else {
+  if (!mouseIsDown) {
+    state.drumSequence = newSequence();
     return result;
   }
 
-  numOfBeats += 1;
-  result.gamestateUpdates.push({
-    stateId: hotspot.param1,
-    value: hotspot.param3,
-  });
-
-  if (numOfBeats > NUM_OF_DRUMS + NUM_OF_DRUMS / 2) {
-    if (hotspot.param2 !== 0) {
-      reset();
-      result.sceneTransition = {
-        sceneId: hotspot.param2,
-        dissolve: true,
-      };
-    }
+  // Inline hotspots all have castId 0. The authored record identifies the
+  // trigger, param1 selects an audio cast and param3 is its zero-based frame.
+  const sequence = state.drumSequence;
+  if (sequence.lastHotspot === hotspot) return result;
+  sequence.lastHotspot = hotspot;
+  const drum = hotspot.param3;
+  if (sequence.lastDrum !== -1 && drum !== (sequence.lastDrum + 1) % 8) {
+    return result;
   }
 
+  sequence.lastDrum = drum;
+  sequence.beats += 1;
+  result.playFrame = { castId: hotspot.param1, frame: drum };
+  if (sequence.beats > 12 && hotspot.param2 !== 0) {
+    result.sceneTransition = { sceneId: hotspot.param2, dissolve: true };
+    state.drumSequence = newSequence();
+  }
   return result;
 }

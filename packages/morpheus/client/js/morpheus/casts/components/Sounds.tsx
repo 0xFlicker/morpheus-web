@@ -1,188 +1,138 @@
-import React, { useRef, useEffect, useMemo, SyntheticEvent } from 'react'
+import { mediaSourceFailed } from './mediaPlayback'
+import { useMediaRetry } from '../hooks/useMediaRetry'
+import React, { useRef, useEffect, useLayoutEffect } from 'react'
 import { getAssetUrl } from 'service/gamedb'
-import { SupportedSoundCasts } from '../types'
+import type { SupportedSoundCasts } from '../types'
+import { isMovieSpecialCast } from '../matchers'
 import { isLoopingAudioCast } from '../soundPolicy'
+import { clipTiming, observeClip } from './clipTiming'
 
-type AudioEvent = (e: SyntheticEvent<HTMLAudioElement>) => void
-export interface AudioController {
-  el: HTMLAudioElement | null
-  castIds: number[]
-  url: string
-  play: () => void
-  pause: () => void
-  end: () => void
-}
-type AudioControllerRef = (a: AudioController) => void
-export type AudioCastEventCallback = (
-  ref: [HTMLAudioElement, SupportedSoundCasts[]]
-) => void
-export type AudioCastRefCallback = (
-  ref: [AudioController, SupportedSoundCasts[]]
-) => void
+export type PlayFrame = (frame: number) => void
 
-interface AudioElProps {
-  url: string
+interface AudioProps {
   volume: number
-  casts: SupportedSoundCasts[]
-  looping: boolean
-  onAudioRef: AudioControllerRef
-  onAudioEnded: AudioEvent
-  onAudioCanPlayThrough: AudioEvent
+  onAudioCastEnded: (cast: SupportedSoundCasts) => void
+  onAudioCastRef: (castId: number, playFrame: PlayFrame | null) => void
 }
 
-const AudioEl = ({
-  url,
+function AudioEl({
+  cast: definition,
   volume,
-  looping,
-  casts,
-  onAudioRef,
-  onAudioEnded,
-  onAudioCanPlayThrough,
-}: AudioElProps) => {
+  onAudioCastRef,
+  onAudioCastEnded,
+}: AudioProps & { cast: SupportedSoundCasts }) {
+  // The keyed cast is immutable. Hydration can provide an equivalent
+  // object from a second copy of the map without changing the playback.
+  const cast = useRef(definition).current
   const audioRef = useRef<HTMLAudioElement>(null)
+  const ended = useRef(onAudioCastEnded)
+  const looping = isLoopingAudioCast(cast)
+  const { attempt, fail } = useMediaRetry()
+  // Only a movie driving the next scene is required. A missing companion
+  // sound must never strand the player in a playable visual scene.
+  const required = isMovieSpecialCast(cast) && cast.actionAtEnd > 0
+  useLayoutEffect(() => {
+    ended.current = onAudioCastEnded
+  }, [onAudioCastEnded])
 
   useEffect(() => {
-    onAudioRef({
-      el: audioRef.current,
-      url,
-      castIds: casts.map(c => c.castId),
-      play() {
-        if (audioRef.current) {
-          audioRef.current.play().catch((err: Error) => {
-            // Autoplay was blocked by browser policy - will retry on user interaction
-            if (err.name !== 'NotAllowedError') {
-              console.error('Audio play failed:', err)
-            }
-          })
-          audioRef.current.setAttribute('data-played', '1')
-        }
-      },
-      pause() {
-        if (audioRef.current) {
-          audioRef.current.pause()
-        }
-      },
-      end() {
-        if (audioRef.current) {
-          audioRef.current.pause()
-          audioRef.current.currentTime = 0
-        }
-      },
-    })
-  }, [audioRef.current])
+    const audio = audioRef.current
+    if (audio) audio.volume = volume
+  }, [volume, attempt])
 
   useEffect(() => {
-    if (audioRef.current) {
-      audioRef.current.volume = volume
-      audioRef.current.muted = volume === 0
+    const audio = audioRef.current
+    if (!audio) return
+    if (required && mediaSourceFailed(audio)) fail()
+    let disposed = false
+    let completed = false
+    let request = 0
+    const play = () => {
+      const attempt = ++request
+      audio.play().catch((error: Error) => {
+        if (disposed || completed || request !== attempt) return
+        if (error.name === 'NotAllowedError') {
+          window.addEventListener('pointerdown', retry, { once: true })
+          window.addEventListener('keydown', retry, { once: true })
+        } else if (required) fail()
+        else
+          console.warn(
+            'Companion sound could not be played',
+            cast.castId,
+            error
+          )
+      })
     }
-  }, [volume, audioRef.current])
+    const removeRetry = () => {
+      window.removeEventListener('pointerdown', retry)
+      window.removeEventListener('keydown', retry)
+    }
+    function retry() {
+      removeRetry()
+      if (!disposed && !completed && audio?.paused) play()
+    }
+    const timing = clipTiming(isMovieSpecialCast(cast) ? cast : { looping }, 4)
+    let stop = observeClip(audio, timing, () => {
+      completed = true
+      ended.current(cast)
+    })
+    onAudioCastRef(cast.castId, (frame) => {
+      stop()
+      completed = false
+      stop = observeClip(
+        audio,
+        clipTiming({ startFrame: frame, endFrame: frame }, 4),
+        () => {
+          completed = true
+        }
+      )
+      play()
+    })
+    play()
+    return () => {
+      disposed = true
+      stop()
+      removeRetry()
+      audio.pause()
+      onAudioCastRef(cast.castId, null)
+    }
+  }, [cast, looping, onAudioCastRef, attempt, required, fail])
 
   return (
     <audio
+      key={attempt}
       ref={audioRef}
-      autoPlay={false}
+      onError={(event) => {
+        if (required && event.target === event.currentTarget) fail()
+      }}
+      data-cast-id={cast.castId}
       crossOrigin="anonymous"
-      loop={looping}
+      loop={
+        looping &&
+        (!isMovieSpecialCast(cast) ||
+          (cast.startFrame === 0 && cast.endFrame < 0))
+      }
       muted={volume === 0}
-      onEnded={onAudioEnded}
-      onCanPlayThrough={onAudioCanPlayThrough}
     >
-      <source src={getAssetUrl(`${url}.mp3`)} type="audio/mp3" />
-      <source src={getAssetUrl(`${url}.ogg`)} type="audio/ogg" />
+      <source src={getAssetUrl(`${cast.fileName}.mp3`)} type="audio/mpeg" />
+      <source
+        src={getAssetUrl(`${cast.fileName}.ogg`)}
+        type="audio/ogg"
+        onError={required ? fail : undefined}
+      />
     </audio>
   )
 }
 
-interface IAudioProps {
-  soundCasts: SupportedSoundCasts[]
-  volume: number
-  onAudioCastEnded: AudioCastEventCallback
-  onAudioCastCanPlaythrough: AudioCastEventCallback
-  onAudioCastRef: AudioCastRefCallback
-}
-
-// Used to compute AudioCastCollection
-interface SoundCastCollectionMap {
-  [key: string]: SupportedSoundCasts[]
-}
-
-// A single HTMLAudioElement a collection of movieCasts the reference it
-interface AudioCastCollection {
-  url: string
-  looping: boolean
-  casts: SupportedSoundCasts[]
-  onAudioEnded: AudioEvent
-  onAudioCanPlaythrough: AudioEvent
-  onAudioRef: AudioControllerRef
-}
-
-const Audio = ({
+export default function Sounds({
   soundCasts,
-  volume,
-  onAudioCastRef,
-  onAudioCastCanPlaythrough,
-  onAudioCastEnded,
-}: IAudioProps) => {
-  const aggregatedCastRefs = useMemo(
-    () =>
-      Object.entries(
-        soundCasts.reduce(
-          (memo: SoundCastCollectionMap, curr: SupportedSoundCasts) => {
-            const { fileName } = curr
-            const ref = (memo[fileName] = memo[fileName] || [])
-            ref.push(curr)
-            return memo
-          },
-          {} as SoundCastCollectionMap
-        )
-      ).map(([url, movieCasts]) => {
-        return {
-          url,
-          casts: movieCasts,
-          // autoplay: !!castRefs.find(({ autoplay }) => autoplay),
-          looping: movieCasts.some(isLoopingAudioCast),
-          onAudioRef(ref) {
-            onAudioCastRef([ref, movieCasts])
-          },
-          onAudioCanPlaythrough(e: SyntheticEvent<HTMLAudioElement>) {
-            onAudioCastCanPlaythrough([e.currentTarget, movieCasts])
-          },
-          onAudioEnded(e: SyntheticEvent<HTMLAudioElement>) {
-            onAudioCastEnded([e.currentTarget, movieCasts])
-          },
-        } as AudioCastCollection
-      }),
-    [soundCasts, onAudioCastCanPlaythrough, onAudioCastEnded, onAudioCastRef]
-  )
-
+  ...props
+}: AudioProps & { soundCasts: SupportedSoundCasts[] }) {
   return (
     <React.Fragment>
-      {aggregatedCastRefs.map(
-        ({
-          casts,
-          url,
-          looping,
-          onAudioRef,
-          onAudioCanPlaythrough,
-          onAudioEnded,
-        }) => {
-          return (
-            <AudioEl
-              key={url}
-              url={url}
-              casts={casts}
-              looping={looping}
-              volume={volume}
-              onAudioRef={onAudioRef}
-              onAudioEnded={onAudioEnded}
-              onAudioCanPlayThrough={onAudioCanPlaythrough}
-            />
-          )
-        }
-      )}
+      {soundCasts.map((cast) => (
+        <AudioEl key={cast.castId} cast={cast} {...props} />
+      ))}
     </React.Fragment>
   )
 }
-
-export default Audio

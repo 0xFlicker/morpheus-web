@@ -53,7 +53,7 @@ export const useMorpheusCloud = () => useContext(CloudContext);
 
 /** Return a usable local catalog only after its owner is verified or switched. */
 export async function prepareCloudLocalRuntime({
-  identity,
+  identity: requestedIdentity,
   isCurrent,
   onIdentityChange,
   currentIdentity,
@@ -67,8 +67,11 @@ export async function prepareCloudLocalRuntime({
 }): Promise<CloudLocalSnapshot | null> {
   let before = await readCloudLocalSnapshot();
   if (!isCurrent()) return null;
-  // An offline launch can retain the locally recorded owner while Clerk loads.
-  if (identity === null) return before;
+  // A new profile needs a persisted owner before the first slot can accept
+  // input. Otherwise its first write can race the assignment of 'anonymous'
+  // and correctly fail the storage identity check. Retain any existing owner.
+  const identity =
+    requestedIdentity ?? before.metadata.identityKey ?? 'anonymous';
   const priorIdentity = currentIdentity ?? before.metadata.identityKey;
   if (
     hasRetainedRuntime ||
@@ -131,6 +134,24 @@ export function canApplyCloudSnapshot({
   );
 }
 
+type RuntimeAccess = { identity: string | null; ready: boolean };
+
+export function accessAfterAuthChange(
+  access: RuntimeAccess,
+  identity: string | null,
+  localIdentity: string | null,
+): RuntimeAccess {
+  if (access.identity === identity) return access;
+  // A local game can already be running when Clerk finishes loading. Only
+  // confirmation of its current owner may keep that game mounted. Latch
+  // closed on a switch, even if A → B → A happens before the save drains.
+  return {
+    identity,
+    ready:
+      access.ready && access.identity === null && identity === localIdentity,
+  };
+}
+
 export function CloudProvider({
   children,
   store,
@@ -147,17 +168,16 @@ export function CloudProvider({
     identity,
     ready: false,
   });
-  // Latch closed during render so A→B→A cannot remount an undrained A runtime.
-  if (runtimeAccess.identity !== identity)
-    setRuntimeAccess({ identity, ready: false });
   const identityRef = useRef(identity);
   identityRef.current = identity;
   const playing = useRef(false);
   const onlineEnabled = useRef(false);
   const client = useRef<CloudClient | null>(null);
   const [localIdentity, setLocalIdentity] = useState<string | null>(null);
-  const localIdentityRef = useRef(localIdentity);
-  localIdentityRef.current = localIdentity;
+  const access = accessAfterAuthChange(runtimeAccess, identity, localIdentity);
+  if (access !== runtimeAccess) setRuntimeAccess(access);
+  const localRuntime = useRef({ identity: localIdentity, ready: access.ready });
+  localRuntime.current = { identity: localIdentity, ready: access.ready };
   const runtimeIdentity = identity ?? localIdentity;
   const [localStorageFailed, setLocalStorageFailed] = useState(false);
   const [setupAttempt, setSetupAttempt] = useState(0);
@@ -181,7 +201,7 @@ export function CloudProvider({
       .then((snapshot) => {
         if (!snapshot || !isCurrent()) return;
         setLivingSaveIdentityFence(snapshot.metadata.identityKey);
-        setLocalIdentity(snapshot.metadata.identityKey ?? 'anonymous');
+        setLocalIdentity(snapshot.metadata.identityKey);
         setLocalStorageFailed(false);
         setRuntimeAccess({ identity: null, ready: true });
         setState({
@@ -273,11 +293,11 @@ export function CloudProvider({
         snapshot = await prepareCloudLocalRuntime({
           identity: runtimeIdentity,
           isCurrent,
-          currentIdentity: localIdentityRef.current,
+          currentIdentity: localRuntime.current.identity,
           hasRetainedRuntime:
             store.getState().livingSaves.runtimeSlotId !== null,
           onIdentityChange: async () => {
-            coordinator.cancel?.();
+            if (!localRuntime.current.ready) coordinator.cancel?.();
             const result = await checkpointCoordinator.flush();
             if (!result.ok)
               throw new Error(
@@ -295,8 +315,8 @@ export function CloudProvider({
       }
       if (!snapshot || !isCurrent()) return;
       if (
-        localIdentityRef.current !== null &&
-        localIdentityRef.current !== runtimeIdentity
+        localRuntime.current.identity !== null &&
+        localRuntime.current.identity !== runtimeIdentity
       ) {
         playing.current = false;
         coordinator.cancel?.();
@@ -394,7 +414,10 @@ export function CloudProvider({
     document.addEventListener('visibilitychange', foreground);
     return () => {
       disposed = true;
-      coordinator.cancel?.();
+      // A same-owner confirmation replaces the cloud client, but an in-flight
+      // local slot selection still belongs to the mounted game.
+      if (identityRef.current === identity || !localRuntime.current.ready)
+        coordinator.cancel?.();
       unsubscribe();
       client.current?.stop();
       client.current = null;

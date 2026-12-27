@@ -281,7 +281,7 @@ async function verifyExplorer(browser, baseUrl, failures) {
   await page.goto(`${baseUrl}/scene/105051`, { waitUntil: 'networkidle' });
   await page.getByRole('heading', { name: 'Scene 105051' }).waitFor();
   const stage = page.locator('#scene-stage');
-  await stage.locator('canvas').first().waitFor();
+  await stage.getByTestId('game-input').waitFor();
   const bounds = await stage.boundingBox();
   assert(bounds !== null, 'Explorer stage has no layout box');
   await page.mouse.click(
@@ -335,23 +335,22 @@ async function verifyFullGame(browser, baseUrl, failures) {
   await page.getByRole('button', { name: 'Skip intro' }).click();
   const stage = page.locator('[data-current-scene="2000"]');
   await stage.waitFor({ timeout: 30000 });
-  const bounds = await stage.boundingBox();
+  const canvas = stage.getByTestId('game-input');
+  await canvas.waitFor();
+  await stage.getByRole('progressbar', { includeHidden: true }).waitFor({
+    state: 'detached',
+  });
+  const bounds = await canvas.boundingBox();
   assert(bounds !== null, 'Full game stage has no layout box');
-  // Let the panorama finish its initial GPU/media presentation before the
-  // acceptance click; a mounted canvas is not yet an interactive frame.
-  await page.waitForTimeout(5000);
+  // At the opening yaw of 1500 the center is between the two exits. Use
+  // the same right-hand target as the native opening panorama UI test.
   await page.mouse.click(
-    bounds.x + bounds.width / 2,
+    bounds.x + bounds.width * 0.93,
     bounds.y + bounds.height / 2,
   );
-  await page.waitForFunction(
-    () =>
-      document
-        .querySelector('[data-current-scene]')
-        ?.getAttribute('data-current-scene') !== '2000',
-    null,
-    { timeout: 15000 },
-  );
+  await page.locator('[data-current-scene="200001"]').waitFor({
+    timeout: 15000,
+  });
   assert(
     new URL(page.url()).pathname === '/morpheus',
     'Full game changed its URL',

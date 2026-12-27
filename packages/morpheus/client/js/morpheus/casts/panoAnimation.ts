@@ -1,10 +1,7 @@
-import {
-  DST_HEIGHT,
-  DST_WIDTH,
-  PANO_CANVAS_WIDTH,
-} from 'morpheus/constants'
+import { DST_HEIGHT, DST_WIDTH, PANO_CANVAS_WIDTH } from 'morpheus/constants'
 import { Gamestates, isCastActive } from 'morpheus/gamestate/isActive'
-import type { PanoAnim, SceneCasts } from './types'
+import { isControlledMovieCast } from './matchers'
+import type { ControlledMovieCast, PanoAnim, SceneCasts } from './types'
 
 const PANO_FRAME_WIDTH = 128
 
@@ -16,7 +13,7 @@ export interface PanoAnimationPlacement {
 }
 
 interface PanoAnimationPlacementOptions {
-  cast: PanoAnim
+  cast: PanoAnim | ControlledMovieCast
   offsetX: number
   width?: number
   height?: number
@@ -56,6 +53,18 @@ export function getActivePanoAnimations(
   })
 }
 
+export function getActivePanoControls(
+  casts: readonly SceneCasts[],
+  gamestates: Gamestates
+): ControlledMovieCast[] {
+  return casts.filter(
+    (cast): cast is ControlledMovieCast =>
+      isControlledMovieCast(cast) &&
+      !cast.audioOnly &&
+      isCastActive({ cast, gamestates })
+  )
+}
+
 export function getPanoAnimationPlacements({
   cast,
   offsetX,
@@ -66,18 +75,20 @@ export function getPanoAnimationPlacements({
     return []
   }
 
-  const sourceX = cast.frame * PANO_FRAME_WIDTH + cast.location.x
-  const destinationY = cast.location.y
+  // Controlled placements are expressed as angles. Animations already
+  // specify a packed frame and an offset inside that frame.
+  const controlled = isControlledMovieCast(cast)
+  const sourceX = controlled
+    ? Math.trunc(((cast.controlledLocation.x + 375) * PANO_FRAME_WIDTH) / 150) %
+      PANO_CANVAS_WIDTH
+    : cast.frame * PANO_FRAME_WIDTH + cast.location.x
+  const destinationY = controlled ? cast.controlledLocation.y : cast.location.y
   if (destinationY >= DST_HEIGHT || destinationY + height <= 0) {
     return []
   }
 
   const placements: PanoAnimationPlacement[] = []
-  for (const wrapOffset of [
-    -PANO_CANVAS_WIDTH,
-    0,
-    PANO_CANVAS_WIDTH,
-  ]) {
+  for (const wrapOffset of [-PANO_CANVAS_WIDTH, 0, PANO_CANVAS_WIDTH]) {
     const destinationX = sourceX - offsetX + wrapOffset
     if (destinationX >= DST_WIDTH || destinationX + width <= 0) {
       continue
@@ -118,9 +129,15 @@ export function drawPanoAnimationFrame(
     height: cast.height > 0 ? cast.height : media.videoHeight,
   })) {
     context.drawImage(
-      media, 0, 0, media.videoWidth, media.videoHeight,
-      placement.destinationX, placement.destinationY,
-      placement.width, placement.height
+      media,
+      0,
+      0,
+      media.videoWidth,
+      media.videoHeight,
+      placement.destinationX,
+      placement.destinationY,
+      placement.width,
+      placement.height
     )
   }
 }

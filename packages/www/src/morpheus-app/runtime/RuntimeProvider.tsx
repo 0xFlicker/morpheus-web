@@ -3,6 +3,7 @@
 import {
   createContext,
   useContext,
+  useLayoutEffect,
   useState,
   type PropsWithChildren,
 } from 'react';
@@ -21,6 +22,7 @@ import type {
   RuntimePolicy,
   VolatileRuntimePolicy,
 } from './runtimePolicy';
+import { trackPlayerPreferences } from './playerPreferences';
 import { createVolatileSceneRuntime } from './volatileSceneRuntime';
 
 type FullGameRuntimeProviderProps = PropsWithChildren<{
@@ -88,6 +90,12 @@ export function RuntimeProvider(props: RuntimeProviderProps) {
       ? createBrowserLivingSaveCheckpointCoordinator(runtime.store)
       : null,
   );
+
+  useLayoutEffect(() => {
+    if (runtime.policy.mode === 'fullGame') {
+      return trackPlayerPreferences(runtime.store);
+    }
+  }, [runtime]);
 
   const content = (
     <LivingSaveCheckpointProvider coordinator={checkpointCoordinator}>

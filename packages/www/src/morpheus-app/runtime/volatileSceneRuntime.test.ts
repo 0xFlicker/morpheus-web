@@ -40,12 +40,17 @@ describe('volatile scene runtimes', () => {
       fetchInitial().map((gamestate) => [gamestate.stateId, gamestate]),
     );
     expect(Object.values(state.gamestate.byId)).toHaveLength(initialById.size);
-    expect(
-      Object.values(state.gamestate.byId).every(
-        (gamestate) =>
-          gamestate.value === initialById.get(gamestate.stateId)?.value,
-      ),
-    ).toBe(true);
+    const preferences = new Map([
+      [101, 1],
+      [102, 3],
+      [103, 2],
+      [104, 0],
+    ]);
+    for (const [id, definition] of initialById) {
+      expect(state.gamestate.byId[id].value).toBe(
+        preferences.get(id) ?? definition.initialValue,
+      );
+    }
     expect(runtime.policy.persistence).toBe('none');
     expect(readCatalog).not.toHaveBeenCalled();
     readCatalog.mockRestore();

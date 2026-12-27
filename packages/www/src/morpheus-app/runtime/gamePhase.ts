@@ -4,6 +4,7 @@ export type GamePhaseEvent =
   | { type: 'new-game-selected' }
   | { type: 'game-ready' }
   | { type: 'start-failed' }
+  | { type: 'retry-intro' }
   | { type: 'return-to-title' };
 
 export function gamePhaseReducer(
@@ -17,6 +18,8 @@ export function gamePhaseReducer(
       return phase === 'title' || phase === 'intro' || phase === 'error'
         ? 'stage'
         : phase;
+    case 'retry-intro':
+      return phase === 'error' ? 'intro' : phase;
     case 'start-failed':
       return phase === 'intro' ? 'error' : phase;
     case 'return-to-title':

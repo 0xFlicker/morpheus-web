@@ -11,8 +11,9 @@ import type {
   LivingSaveValidationResult,
 } from './livingSaveTypes';
 
-const integerRecordSchema = z.record(z.string(), z.number().int()).superRefine(
-  (values, context) => {
+const integerRecordSchema = z
+  .record(z.string(), z.number().int())
+  .superRefine((values, context) => {
     for (const key of Object.keys(values)) {
       if (!/^(0|[1-9]\d*)$/.test(key)) {
         context.addIssue({
@@ -21,8 +22,7 @@ const integerRecordSchema = z.record(z.string(), z.number().int()).superRefine(
         });
       }
     }
-  },
-);
+  });
 
 const MAX_JAVASCRIPT_DATE_MS = 8_640_000_000_000_000;
 
@@ -147,8 +147,8 @@ export async function validateLivingSaveSessionEnvelope(
     const bounds = context.expectedGamestateBounds[stateId];
     if (
       !Number.isInteger(valueAtState) ||
-      valueAtState < bounds.minimum ||
-      valueAtState > bounds.maximum
+      (valueAtState !== bounds.initialValue &&
+        (valueAtState < bounds.minimum || valueAtState > bounds.maximum))
     ) {
       return {
         ok: false,

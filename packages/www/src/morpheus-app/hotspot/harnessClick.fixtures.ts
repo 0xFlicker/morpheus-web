@@ -35,7 +35,7 @@ export function createHotspot(overrides: Partial<Hotspot>): Hotspot {
     cursorShapeWhenActive: 10002,
     param1: 0,
     param2: 0,
-    param3: 0,
+    param3: -1,
     type: 14,
     gesture: 2,
     defaultPass: false,

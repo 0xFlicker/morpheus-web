@@ -22,6 +22,20 @@ export const actionType = Object.keys(ACTION_TYPES).reduce<
   return memo;
 }, {});
 
+export function coversStage({
+  rectTop,
+  rectLeft,
+  rectBottom,
+  rectRight,
+}: Hotspot) {
+  return (
+    rectTop === 0 &&
+    rectLeft === 0 &&
+    ((rectBottom === 0 && rectRight === 0) ||
+      (rectBottom === 400 && rectRight === 640))
+  );
+}
+
 export function hotspotRectMatchesPosition({
   top,
   left,
@@ -29,30 +43,19 @@ export function hotspotRectMatchesPosition({
   top: number;
   left: number;
 }): Matcher<Hotspot> {
-  return ({ rectTop, rectBottom, rectLeft, rectRight }: Hotspot) =>
-    ((rectLeft > rectRight
-      ? left > rectLeft || left < rectRight
-      : left > rectLeft && left < rectRight) &&
-      top > rectTop &&
-      top < rectBottom) ||
-    (rectTop === 0 &&
-      rectLeft === 0 &&
-      rectRight === 0 &&
-      rectBottom === 0);
-}
-
-export function matchesHotspotRect({ rectTop: top, rectLeft: left }: Hotspot) {
-  return hotspotRectMatchesPosition({ top, left });
-}
-
-export function hotspotRectMatchesStrict({
-  rectTop: top,
-  rectLeft: left,
-}: Hotspot) {
-  return ({ rectTop, rectBottom, rectLeft, rectRight }: Hotspot) =>
-    (rectLeft > rectRight
-      ? left > rectLeft || left < rectRight
-      : left > rectLeft && left < rectRight) &&
-    top > rectTop &&
-    top < rectBottom;
+  return (hotspot: Hotspot) => {
+    if (coversStage(hotspot)) return true;
+    const { rectTop, rectBottom, rectLeft, rectRight } = hotspot;
+    if (
+      top < Math.min(rectTop, rectBottom) ||
+      top > Math.max(rectTop, rectBottom)
+    )
+      return false;
+    if (Math.abs(rectRight - rectLeft) >= 3600) return true;
+    const start = ((rectLeft % 3600) + 3600) % 3600;
+    const end = ((rectRight % 3600) + 3600) % 3600;
+    return start <= end
+      ? left >= start && left <= end
+      : left >= start || left <= end;
+  };
 }

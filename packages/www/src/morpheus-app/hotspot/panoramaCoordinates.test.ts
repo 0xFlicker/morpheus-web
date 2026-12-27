@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   authoredPanoramaAngleToRendererYaw,
-  panoramaUvToAuthoredPosition,
+  authoredPosition,
+  dragPanorama,
+  edgePanVelocity,
+  panoramaSweep,
   rendererYawToAuthoredPanoramaAngle,
 } from 'morpheus/scene/panoramaCoordinates';
 
@@ -17,54 +20,54 @@ describe('panorama coordinate conversion', () => {
     expect(rendererYawToAuthoredPanoramaAngle(3278)).toBe(3428);
   });
 
-  it('maps the viewport center to the authored centerline', () => {
+  it('maps the viewport to the authored 640 by 400 hit area, including its edges', () => {
+    const view = { yaw3600: 3428, pitch: 0 };
+    expect(authoredPosition({ x: 0.5, y: 0.5 }, view)).toEqual({
+      top: 0,
+      left: 3428,
+    });
+    expect(authoredPosition({ x: 0, y: 0 }, view)).toEqual({
+      top: -200,
+      left: 3108,
+    });
+    expect(authoredPosition({ x: 1, y: 1 }, view)).toEqual({
+      top: 200,
+      left: 148,
+    });
     expect(
-      panoramaUvToAuthoredPosition({
-        uvX: 0.5,
-        uvY: 0.5,
-        rendererYaw: 3278,
-      }),
-    ).toEqual({ top: 0, left: 3428 });
+      authoredPosition({ x: 0.5, y: 0.5 }, { yaw3600: 1500, pitch: -20 }),
+    ).toEqual({ top: -20, left: 1500 });
+    expect(authoredPosition({ x: -0.1, y: 1.2 })).toEqual({
+      top: 400,
+      left: 0,
+    });
   });
 
-  it('maps raycast UVs continuously around the authored centerline', () => {
-    const left = panoramaUvToAuthoredPosition({
-      uvX: 0.6,
-      uvY: 0.75,
-      rendererYaw: 3278,
-    });
-    const right = panoramaUvToAuthoredPosition({
-      uvX: 0.4,
-      uvY: 0.25,
-      rendererYaw: 3278,
-    });
-
-    expect(left.left).toBeCloseTo(3323);
-    expect(left.top).toBe(-128);
-    expect(right.left).toBeCloseTo(3533);
-    expect(right.top).toBe(128);
-  });
-
-  it('wraps pointer coordinates across the panorama seam', () => {
+  it('tracks the grabbed projection and clamps pitch like PanoramaMath', () => {
     expect(
-      panoramaUvToAuthoredPosition({
-        uvX: 0.4,
-        uvY: 0.5,
-        rendererYaw: 3500,
-      }).left,
-    ).toBeCloseTo(155);
+      dragPanorama(
+        { yaw3600: 1500, pitch: 0 },
+        { x: 0.25, y: 0.45 },
+        { x: 0.75, y: 0.5 },
+      ),
+    ).toEqual({ yaw3600: 1136, pitch: -20 });
+    expect(
+      dragPanorama({ yaw3600: 10, pitch: 0 }, { x: 0, y: 0 }, { x: 1, y: 1 }),
+    ).toEqual({ yaw3600: 2943, pitch: -50 });
   });
 
-  it('maps the visible scene 2034 valve into its authored hotspot', () => {
-    const valvePosition = panoramaUvToAuthoredPosition({
-      uvX: 0.5187687364,
-      uvY: 0.3581229279,
-      rendererYaw: 3278,
-    });
+  it('pans toward the held edge and accelerates outside the stage', () => {
+    expect([0, 0.1, 0.5, 0.9, 1, 1.2].map(edgePanVelocity)).toEqual([
+      1200, 0, 0, 0, -1200, -2400,
+    ]);
+  });
 
-    expect(valvePosition.left).toBeGreaterThanOrEqual(3339);
-    expect(valvePosition.left).toBeLessThanOrEqual(3517);
-    expect(valvePosition.top).toBeGreaterThanOrEqual(-112);
-    expect(valvePosition.top).toBeLessThanOrEqual(193);
+  it('sweeps across the seam by the shortest path and centers the pitch', () => {
+    const sweep = panoramaSweep(
+      { yaw3600: 3500, pitch: 40 },
+      { yaw3600: 100, pitch: 0 },
+    );
+    expect(sweep.at(sweep.duration / 2)).toEqual({ yaw3600: 50, pitch: 10 });
+    expect(sweep.at(sweep.duration)).toEqual({ yaw3600: 100, pitch: 0 });
   });
 });

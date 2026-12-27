@@ -30,52 +30,19 @@ export function isLoopingAudioCast(cast: SupportedSoundCasts): boolean {
   return isSoundCast(cast) || (isMovieSpecialCast(cast) && cast.looping)
 }
 
+// Only the current scene owns sound. A background layer can be retained
+// for its image after its audio has left the active scene. Shared cast IDs
+// keep their existing player across scenes.
 export function getStageSoundCasts({
-  stageScenes,
   activeScene,
   gamestates,
 }: {
-  stageScenes: Scene[]
-  activeScene: Scene | undefined
+  activeScene: Scene
   gamestates: Gamestates
 }): SupportedSoundCasts[] {
-  const loopingSoundCasts: SoundCast[] = []
-  for (const scene of stageScenes) {
-    for (const cast of scene.casts) {
-      if (
-        isSoundCast(cast) &&
-        isLoopingAudioCast(cast) &&
-        isCastActive({ cast, gamestates })
-      ) {
-        loopingSoundCasts.push(cast)
-      }
-    }
-  }
-
-  const activeSceneSounds: SupportedSoundCasts[] = []
-  for (const cast of activeScene?.casts ?? []) {
-    if (!isCastActive({ cast, gamestates })) {
-      continue
-    }
-    if (isSoundCast(cast)) {
-      if (!isLoopingAudioCast(cast)) {
-        activeSceneSounds.push(cast)
-      }
-      continue
-    }
-    if (isAudioMovieCast(cast)) {
-      activeSceneSounds.push(cast)
-    }
-  }
-
-  const seen = new Set<number>()
-  const uniqueCasts: SupportedSoundCasts[] = []
-  for (const cast of [...loopingSoundCasts, ...activeSceneSounds]) {
-    if (seen.has(cast.castId)) {
-      continue
-    }
-    seen.add(cast.castId)
-    uniqueCasts.push(cast)
-  }
-  return uniqueCasts
+  return activeScene.casts.filter(
+    (cast): cast is SupportedSoundCasts =>
+      (isSoundCast(cast) || isAudioMovieCast(cast)) &&
+      isCastActive({ cast, gamestates })
+  )
 }

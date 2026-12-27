@@ -1,13 +1,19 @@
-import { ACTION_TYPES, GESTURES } from 'morpheus/constants';
 import { isActive } from 'morpheus/gamestate/isActive';
 import type { Hotspot, Scene } from 'morpheus/casts/types';
 
-import { handleHotspotAction, type HotspotActionResult } from './handleHotspotAction';
+import type {
+  HotspotActionResult,
+  HotspotContext,
+  Position,
+} from './handleHotspotAction';
+import { clickAt, findClickPosition, isDiscreteClick } from './clickTargets';
+export { getHotspotClickPosition } from './clickTargets';
 import type { GamestatesAccessor } from '@/morpheus-app/store/slices/gamestateSlice';
-import type { ClickHotspotMatchedHotspot } from '@/lib/game-control-protocol';
-import { isHotspotCandidate } from './hotspotEligibility';
-
-type Position = { top: number; left: number };
+import {
+  summarizeHotspot,
+  type ClickHotspotMatchedHotspot,
+} from '@/lib/game-control-protocol';
+import { getHotspotCandidates } from './hotspotEligibility';
 
 export type HarnessClickAppliedResult = {
   outcome: 'applied';
@@ -16,6 +22,7 @@ export type HarnessClickAppliedResult = {
   clickPosition: Position;
   matchedHotspot: ClickHotspotMatchedHotspot;
   actionResult: HotspotActionResult;
+  actions: HotspotActionResult[];
 };
 
 export type HarnessClickRejectedResult = {
@@ -29,59 +36,6 @@ export type HarnessClickRejectedResult = {
 export type HarnessClickResult =
   | HarnessClickAppliedResult
   | HarnessClickRejectedResult;
-
-function normalizeHorizontalPosition(left: number): number {
-  let next = left;
-  while (next < 0) {
-    next += 3600;
-  }
-  while (next >= 3600) {
-    next -= 3600;
-  }
-  return next;
-}
-
-export function getHotspotClickPosition(hotspot: Hotspot): Position {
-  if (
-    hotspot.rectTop === 0 &&
-    hotspot.rectBottom === 0 &&
-    hotspot.rectLeft === 0 &&
-    hotspot.rectRight === 0
-  ) {
-    return { top: 0, left: 0 };
-  }
-
-  const right =
-    hotspot.rectRight > hotspot.rectLeft
-      ? hotspot.rectRight
-      : hotspot.rectRight + 3600;
-  return {
-    top: (hotspot.rectTop + hotspot.rectBottom) / 2,
-    left: normalizeHorizontalPosition(hotspot.rectLeft + (right - hotspot.rectLeft) / 2),
-  };
-}
-
-export function summarizeHotspot(hotspot: Hotspot): ClickHotspotMatchedHotspot {
-  const actionType = ACTION_TYPES[hotspot.type] ?? `Unknown(${hotspot.type})`;
-  const gesture = GESTURES[hotspot.gesture] ?? `Unknown(${hotspot.gesture})`;
-  const targetSceneId =
-    actionType === 'ChangeScene' || actionType === 'DissolveTo'
-      ? hotspot.param1
-      : null;
-
-  return {
-    castId: hotspot.castId,
-    bounds: {
-      left: hotspot.rectLeft,
-      right: hotspot.rectRight,
-      top: hotspot.rectTop,
-      bottom: hotspot.rectBottom,
-    },
-    actionType,
-    gesture,
-    targetSceneId,
-  };
-}
 
 function matchesRequestedHotspot(params: {
   hotspot: Hotspot;
@@ -101,71 +55,59 @@ function matchesRequestedHotspot(params: {
   );
 }
 
-export function executeHarnessHotspotClick(params: {
-  scene: Scene;
-  gamestates: GamestatesAccessor;
-  hotspot: ClickHotspotMatchedHotspot;
-  previousSceneId?: number;
-  isPanoScene: boolean;
-}): HarnessClickResult {
-  const {
-    scene,
-    gamestates,
-    hotspot: requestHotspot,
-    previousSceneId,
-    isPanoScene,
-  } = params;
-  const castId = requestHotspot.castId;
-  const hotspot = scene.casts
-    .filter(isHotspotCandidate)
-    .find((cast) => matchesRequestedHotspot({ hotspot: cast, requestHotspot }));
-
-  if (!hotspot) {
+export function executeHarnessHotspotClick(
+  params: HotspotContext & {
+    scene: Scene;
+    gamestates: GamestatesAccessor;
+    hotspot: ClickHotspotMatchedHotspot;
+  },
+): HarnessClickResult {
+  const { scene, hotspot: requestHotspot, gamestates } = params;
+  const { castId } = requestHotspot;
+  const hotspots = getHotspotCandidates(scene);
+  const matches = hotspots.filter((hotspot) =>
+    matchesRequestedHotspot({ hotspot, requestHotspot }),
+  );
+  const common = { sceneId: scene.sceneId, castId };
+  if (!matches.length) {
     return {
+      ...common,
       outcome: 'no_matching_hotspot',
-      sceneId: scene.sceneId,
-      castId,
       message: `No exact hotspot match for castId ${castId} exists in active scene ${scene.sceneId}.`,
     };
   }
-
-  const matchedHotspot = summarizeHotspot(hotspot);
-  if (matchedHotspot.gesture !== 'MouseClick') {
+  const matchedHotspot = summarizeHotspot(matches[0]);
+  if (!isDiscreteClick(matches[0])) {
     return {
+      ...common,
+      matchedHotspot,
       outcome: 'unsupported_gesture',
-      sceneId: scene.sceneId,
-      castId,
-      matchedHotspot,
-      message: `Hotspot ${castId} uses ${matchedHotspot.gesture}; harness clicks currently support MouseClick hotspots only.`,
+      message: 'Harness clicks require a discrete MouseClick hotspot.',
     };
   }
 
-  if (!isActive({ cast: hotspot, gamestates })) {
+  const context = { ...params, hotspots };
+  for (const cast of matches) {
+    if (!isActive({ cast, gamestates })) continue;
+    const clickPosition = findClickPosition(context, cast);
+    if (!clickPosition) continue;
+    const { results: actions } = clickAt(context, clickPosition);
     return {
-      outcome: 'hotspot_inactive',
-      sceneId: scene.sceneId,
-      castId,
+      ...common,
       matchedHotspot,
-      message: `Hotspot ${castId} is inactive in active scene ${scene.sceneId}.`,
+      outcome: 'applied',
+      clickPosition,
+      actions,
+      actionResult: {
+        ...actions[actions.length - 1],
+        gamestateUpdates: actions.flatMap((action) => action.gamestateUpdates),
+      },
     };
   }
-
-  const clickPosition = getHotspotClickPosition(hotspot);
-  const actionResult = handleHotspotAction({
-    hotspot,
-    gamestates,
-    currentPosition: clickPosition,
-    startingPosition: clickPosition,
-    previousSceneId,
-    isPanoScene,
-  });
-
   return {
-    outcome: 'applied',
-    sceneId: scene.sceneId,
-    castId,
-    clickPosition,
+    ...common,
     matchedHotspot,
-    actionResult,
+    outcome: 'hotspot_inactive',
+    message: `Hotspot ${castId} is inactive or unreachable in scene ${scene.sceneId}.`,
   };
 }

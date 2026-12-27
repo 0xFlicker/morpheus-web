@@ -1,3 +1,6 @@
+import { mediaSourceFailed } from './mediaPlayback'
+import { useMediaRetry } from '../hooks/useMediaRetry'
+import { mediaTransition } from '../../scene/mediaTransition'
 import { useHDAssetsEnabled } from 'service/useHDAssetsEnabled'
 import {
   Fragment,
@@ -8,8 +11,7 @@ import {
   FunctionComponent,
   useCallback,
 } from 'react'
-import { Dispatch } from 'redux'
-import { cloneDeep, map } from 'lodash'
+import { cloneDeep, uniqBy } from 'lodash'
 import { Canvas, useThree, useFrame } from '@react-three/fiber'
 import {
   TextureLoader,
@@ -18,20 +20,26 @@ import {
   ShaderMaterialParameters,
   Camera,
   Object3D,
-  Texture,
 } from 'three'
 import panoShader from '../shader/panoChunk'
 import { isCastActive, Gamestates } from 'morpheus/gamestate/isActive'
 import { getAssetUrl } from 'service/gamedb'
-import { Scene, PanoCast, PanoAnim, Cast } from '../types'
+import { Scene, PanoCast, PanoAnim } from '../types'
 import usePanoChunk, { PanoAnimationMediaLayer } from '../hooks/panoChunk'
-import { getActivePanoAnimations } from '../panoAnimation'
-import { Matcher, forMorpheusType } from '../matchers'
-import { and } from 'utils/matchers'
-import { PANO_OFFSET, PANO_CANVAS_WIDTH } from '../../constants'
+import {
+  getActivePanoAnimations,
+  getActivePanoControls,
+  getPanoAnimationPlacements,
+} from '../panoAnimation'
+import useCastMedia from '../hooks/useCastMedia'
+import { calculateControlledFrameOperation } from '../hooks/useRenderables/transforms'
+import Images from './Images'
+import {
+  clampPitch,
+  rendererYawToAuthoredPanoramaAngle,
+} from '../../scene/panoramaCoordinates'
 import loggerFactory from 'utils/logger'
 import type { SceneTransitionRequest } from '../../scene/types'
-import { isNavigableSceneTarget } from '../../scene/transitionTarget'
 import type { ScenePresentationRequest } from '../presentation'
 
 const logger = loggerFactory('WebGl')
@@ -49,24 +57,6 @@ export interface WebGlSceneElement {
 }
 export type WebGlScene = WebGlSceneElement[]
 
-const sliceHeight = 0.56
-const sliceOffset = (600 / 3072) * Math.PI * 2
-// The length of the panorama is a 1024 wide canvas texture which shows a portion of the
-// 3076 pixel wide image. The texture is updated every 128 pixels, so the total length
-// of the pano is 1024 / 3076 of a circle - 128 / 3076 of a circle
-const PANO_LENGTH = 2 * Math.PI * PANO_OFFSET
-
-const clampNumber = (num: number, a: number, b: number) =>
-  Math.max(Math.min(num, Math.max(a, b)), Math.min(a, b))
-
-const step = (num: number, max: number) => {
-  if (num > max) {
-    return num - max
-  } else if (num < 0) {
-    return num + max
-  }
-  return num
-}
 interface GlStageProps {
   stageScenes: Scene[]
   pendingScenes?: Scene[]
@@ -81,10 +71,6 @@ interface GlStageProps {
   presentation?: ScenePresentationRequest
   onScenePresented?: (presentation: ScenePresentationRequest) => void
   onTransition?: (transition: SceneTransitionRequest) => void
-}
-
-function matchActiveCast<T extends Cast>(gamestates: Gamestates): Matcher<T> {
-  return (cast: T) => isCastActive({ cast, gamestates })
 }
 
 function findActivePanoScene(
@@ -103,17 +89,21 @@ const WebGlScene = ({
   gamestates,
   setCamera,
   setPanoObject,
-  enteringScene,
-  exitingScene,
   stageScenes,
   pendingScenes = [],
   onSceneAssetsReady,
   presentation,
   onScenePresented,
   animationLayers,
+  controlImages,
   readyAnimationCastIds,
   requiredAnimationCastIds,
+  textureAttempt,
+  onTextureError,
 }: GlStageProps & {
+  textureAttempt: number
+  onTextureError: () => void
+  controlImages: ReadonlyMap<number, HTMLImageElement>
   animationLayers: readonly PanoAnimationMediaLayer[]
   readyAnimationCastIds: ReadonlySet<number>
   requiredAnimationCastIds: ReadonlySet<number>
@@ -131,27 +121,26 @@ const WebGlScene = ({
 
   // Find pano casts in pending scenes for preloading
   const pendingPanoCasts = useMemo(() => {
-    const matchActive = matchActiveCast(gamestates)
-    const matchPanoCast = and<PanoCast>(
-      forMorpheusType('PanoCast'),
-      matchActive
-    )
-    return pendingScenes
-      .map((scene) => {
-        const panoCast = scene.casts.find((cast: Cast) =>
-          matchPanoCast(cast as PanoCast)
-        ) as PanoCast | undefined
-        const panoAnimationCastIds = getActivePanoAnimations(
-          scene.casts,
-          gamestates
-        ).map((cast) => cast.castId)
-        return { sceneId: scene.sceneId, panoCast, panoAnimationCastIds }
-      })
-      .filter((item) => item.panoCast !== undefined) as {
-      sceneId: number
-      panoCast: PanoCast
-      panoAnimationCastIds: number[]
-    }[]
+    return pendingScenes.flatMap((scene) => {
+      const panoCast = scene.casts.find(
+        (cast): cast is PanoCast =>
+          cast.__t === 'PanoCast' && isCastActive({ cast, gamestates })
+      )
+      if (!panoCast) return []
+      return [
+        {
+          sceneId: scene.sceneId,
+          panoCast,
+          panoAnimationCastIds: getActivePanoAnimations(
+            scene.casts,
+            gamestates
+          ).map((cast) => cast.castId),
+          controlIds: getActivePanoControls(scene.casts, gamestates).map(
+            (cast) => cast.castId
+          ),
+        },
+      ]
+    })
   }, [pendingScenes, gamestates])
 
   const meshRef = useRef<Mesh | null>(null)
@@ -207,11 +196,18 @@ const WebGlScene = ({
             return
           }
           preloadingSceneUrlsRef.current.delete(sceneId)
+          onTextureError()
           logger.error({ sceneId, error }, 'Pending pano texture failed')
         }
       )
     }
-  }, [pendingPanoCasts, textureLoader, preloadedTextures])
+  }, [
+    pendingPanoCasts,
+    textureLoader,
+    preloadedTextures,
+    textureAttempt,
+    onTextureError,
+  ])
 
   // Notify when pending scene textures are ready
   useEffect(() => {
@@ -221,13 +217,18 @@ const WebGlScene = ({
       sceneId,
       panoCast,
       panoAnimationCastIds,
+      controlIds,
     } of pendingPanoCasts) {
       const url = getAssetUrl(panoCast.fileName, 'png')
       if (pendingSceneReadyRef.current.get(sceneId) === url) continue
       const animationsReady = panoAnimationCastIds.every((castId) =>
         readyAnimationCastIds.has(castId)
       )
-      if (preloadedTextures.get(sceneId)?.url === url && animationsReady) {
+      if (
+        preloadedTextures.get(sceneId)?.url === url &&
+        animationsReady &&
+        controlIds.every((id) => controlImages.has(id))
+      ) {
         pendingSceneReadyRef.current.set(sceneId, url)
         onSceneAssetsReady(sceneId)
       }
@@ -237,6 +238,7 @@ const WebGlScene = ({
     preloadedTextures,
     onSceneAssetsReady,
     readyAnimationCastIds,
+    controlImages,
   ])
 
   // Reset ready tracking when pending scenes change
@@ -311,9 +313,14 @@ const WebGlScene = ({
       },
       undefined,
       (error) => {
-        if (loadingPanoRef.current === loadingRequest) {
-          loadingPanoRef.current = undefined
-        }
+        if (loadingPanoRef.current !== loadingRequest) return
+        loadingPanoRef.current = undefined
+        if (
+          activePanoSceneIdRef.current !== loadingSceneId ||
+          activePanoUrlRef.current !== panoUrl
+        )
+          return
+        onTextureError()
         logger.error({ sceneId: loadingSceneId, error }, 'Pano texture failed')
       }
     )
@@ -325,13 +332,44 @@ const WebGlScene = ({
     panoUrl,
     preloadedTextures,
     texSceneId,
+    textureAttempt,
+    onTextureError,
     textureLoader,
     texUrl,
   ])
+  const controls = useMemo(
+    () => getActivePanoControls(onStagePanoScene?.casts ?? [], gamestates),
+    [gamestates, onStagePanoScene]
+  )
+  const controlLayers = useMemo(
+    () =>
+      controls.flatMap((cast) => {
+        const img = controlImages.get(cast.castId)
+        if (!img) return []
+        return getPanoAnimationPlacements({
+          cast,
+          offsetX: rotation.offsetX,
+        }).map((placement) =>
+          calculateControlledFrameOperation({
+            cast,
+            img,
+            gamestates,
+            rect: {
+              x: placement.destinationX,
+              y: placement.destinationY,
+              sizeX: placement.width,
+              sizeY: placement.height,
+            },
+          })
+        )
+      }),
+    [controlImages, controls, gamestates, rotation.offsetX]
+  )
   const { texture, updateAnimationFrames } = usePanoChunk(
     texImage,
     rotation.offsetX,
-    animationLayers
+    animationLayers,
+    controlLayers
   )
   const ref = useRef<ShaderMaterial>(null)
   const { camera } = useThree()
@@ -356,26 +394,33 @@ const WebGlScene = ({
   useFrame(() => {
     updateAnimationFrames()
     if (ref.current) {
-      const offset = rotation.x - rotation.offsetX
-      ref.current.uniforms.offset.value = offset
+      ref.current.uniforms.yaw.value = rendererYawToAuthoredPanoramaAngle(
+        (rotation.x * 3600) / 3072
+      )
+      ref.current.uniforms.pitch.value = clampPitch(rotation.y)
+      ref.current.uniforms.chunkStart.value = rotation.offsetX
     }
-    if (meshRef.current) {
-      meshRef.current.rotation.x = rotation.y
-    }
+  })
+
+  // useFrame runs before Three submits the draw. Report the matching texture
+  // only after the mesh has actually rendered, retrying on subsequent frames.
+  const reportPresentation = () => {
     if (
       presentation &&
       presentation.sceneId === onStagePanoScene?.sceneId &&
       texSceneId === presentation.sceneId &&
       texUrl === panoUrl &&
       presentation.token !== presentedTokenRef.current &&
-      ref.current &&
-      meshRef.current &&
-      requiredAnimationsPresented
+      texture &&
+      texture.version > 0 &&
+      ref.current?.uniforms.panoTexture.value === texture &&
+      requiredAnimationsPresented &&
+      controls.every((cast) => controlImages.has(cast.castId))
     ) {
       presentedTokenRef.current = presentation.token
       onScenePresented?.(presentation)
     }
-  })
+  }
 
   const shaderArgs = useMemo<[ShaderMaterialParameters]>(
     () => [cloneDeep(panoShader)],
@@ -397,20 +442,12 @@ const WebGlScene = ({
   )
   return (
     <Fragment>
-      <mesh ref={handleMeshRef}>
-        <cylinderGeometry
-          attach="geometry"
-          args={[
-            1,
-            1,
-            sliceHeight * 2,
-            128,
-            1,
-            true,
-            -PANO_LENGTH / PANO_CANVAS_WIDTH / 2,
-            PANO_LENGTH / PANO_CANVAS_WIDTH,
-          ]}
-        />
+      <mesh
+        ref={handleMeshRef}
+        frustumCulled={false}
+        onAfterRender={reportPresentation}
+      >
+        <planeGeometry args={[2, 2]} />
         <shaderMaterial
           attach="material"
           ref={ref}
@@ -439,6 +476,7 @@ const PanoAnimationVideo = ({
 }: PanoAnimationVideoProps) => {
   const hdEnabled = useHDAssetsEnabled()
   const mediaRef = useRef<HTMLVideoElement | null>(null)
+  const { attempt, fail } = useMediaRetry()
   const handleMediaRef = useCallback(
     (media: HTMLVideoElement | null) => {
       mediaRef.current = media
@@ -455,16 +493,29 @@ const PanoAnimationVideo = ({
     if (!media) {
       return
     }
-    if (active && (cast.looping || cast.actionAtEnd !== 0)) {
-      void media.play().catch(() => undefined)
-    } else {
+    if (mediaSourceFailed(media)) fail()
+    if (!active || (!cast.looping && cast.actionAtEnd === 0)) {
       media.pause()
+      return
     }
-  }, [active, cast.actionAtEnd, cast.looping])
+    let cancelled = false
+    void media.play().catch((error: Error) => {
+      if (cancelled) return
+      logger.error({ castId: cast.castId, error }, 'Panorama animation failed')
+      fail()
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [active, cast.actionAtEnd, cast.looping, cast.castId, attempt, fail])
 
   return (
     <video
+      key={attempt}
       ref={handleMediaRef}
+      onError={(event) => {
+        if (event.target === event.currentTarget) fail()
+      }}
       style={{ display: 'none' }}
       autoPlay={active && (cast.looping || cast.actionAtEnd !== 0)}
       crossOrigin="anonymous"
@@ -475,8 +526,15 @@ const PanoAnimationVideo = ({
       onCanPlayThrough={() => onReady(cast.castId)}
       onEnded={() => onEnded(cast)}
     >
-      <source src={getAssetUrl(`${cast.fileName}.webm`, undefined, hdEnabled)} type="video/webm" />
-      <source src={getAssetUrl(`${cast.fileName}.mp4`, undefined, hdEnabled)} type="video/mp4" />
+      <source
+        src={getAssetUrl(`${cast.fileName}.webm`, undefined, hdEnabled)}
+        type="video/webm"
+      />
+      <source
+        src={getAssetUrl(`${cast.fileName}.mp4`, undefined, hdEnabled)}
+        type="video/mp4"
+        onError={fail}
+      />
     </video>
   )
 }
@@ -490,9 +548,27 @@ const WebGl: FunctionComponent<
   }
 > = (props) => {
   const hdEnabled = useHDAssetsEnabled()
+  const textureRetry = useMediaRetry()
   const activePanoScene = useMemo(
     () => findActivePanoScene(props.stageScenes, props.gamestates),
     [props.gamestates, props.stageScenes]
+  )
+  const [controlImages, registerControl] = useCastMedia<HTMLImageElement>()
+  const controls = useMemo(
+    () =>
+      uniqBy(
+        [
+          ...getActivePanoControls(
+            activePanoScene?.casts ?? [],
+            props.gamestates
+          ),
+          ...(props.pendingScenes ?? []).flatMap((scene) =>
+            getActivePanoControls(scene.casts, props.gamestates)
+          ),
+        ],
+        (cast) => cast.castId
+      ),
+    [activePanoScene, props.gamestates, props.pendingScenes]
   )
   const activePanoAnimations = useMemo(
     () =>
@@ -577,21 +653,22 @@ const WebGl: FunctionComponent<
       if (!activePanoScene || !props.onTransition) {
         return
       }
-      if (!isNavigableSceneTarget(cast.nextSceneId, activePanoScene.sceneId)) {
-        return
-      }
-      props.onTransition({
-        sceneId: cast.nextSceneId,
-        dissolve: cast.dissolveToNextScene,
-        sourceCastId: cast.castId,
-      })
+      const transition = mediaTransition(cast, activePanoScene.sceneId)
+      if (transition) props.onTransition(transition)
     },
     [activePanoScene, props.onTransition]
   )
 
+  // Keep a single WebGL context across panorama / movie transitions.
+  // WebKit counts recently detached contexts against its page limit.
+  // Drop the mesh and textures and stop rendering while the stage is flat.
+  const hasPanorama = !!activePanoScene || !!props.pendingScenes?.length
+
   return (
     <Fragment>
       <Canvas
+        data-testid="panorama-renderer"
+        frameloop={activePanoScene ? 'always' : 'demand'}
         // Scene transitions copy the composed stage into a 2D cover canvas.
         // Keep the last pano frame readable after WebGL presents it.
         gl={{ preserveDrawingBuffer: true }}
@@ -604,6 +681,7 @@ const WebGl: FunctionComponent<
         }}
         style={{
           position: 'absolute',
+          display: hasPanorama ? 'block' : 'none',
           cursor: 'none',
           left: `${props.left}px`,
           top: `${props.top}px`,
@@ -612,13 +690,19 @@ const WebGl: FunctionComponent<
           zIndex: 0,
         }}
       >
-        <WebGlScene
-          {...props}
-          animationLayers={animationLayers}
-          readyAnimationCastIds={readyAnimationCastIds}
-          requiredAnimationCastIds={activePanoAnimationCastIds}
-        />
+        {hasPanorama && (
+          <WebGlScene
+            {...props}
+            textureAttempt={textureRetry.attempt}
+            onTextureError={textureRetry.fail}
+            controlImages={controlImages}
+            animationLayers={animationLayers}
+            readyAnimationCastIds={readyAnimationCastIds}
+            requiredAnimationCastIds={activePanoAnimationCastIds}
+          />
+        )}
       </Canvas>
+      <Images movieSpecialCasts={controls} onImageCastLoad={registerControl} />
       {panoAnimationsToLoad.map((cast) => (
         <PanoAnimationVideo
           key={`${cast.castId}:${getAssetUrl(cast.fileName, 'mp4', hdEnabled)}:${cast.frame}`}

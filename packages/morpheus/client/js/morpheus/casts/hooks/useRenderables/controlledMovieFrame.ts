@@ -11,8 +11,8 @@ export function calculateControlledFrameIndex({
   return Math.min(Math.max(0, frameCount - 1), logicalFrame)
 }
 
-// The original QuickTime scarab movie advances at 10 visual frames per second.
-export const CONTROLLED_MOVIE_FRAME_DURATION_MS = 100
+// Match the directed callback cadence in PlayerSession.
+export const CONTROLLED_MOVIE_FRAME_DURATION_MS = 67
 
 interface ControlledMovieFrameRequest {
   castId: number

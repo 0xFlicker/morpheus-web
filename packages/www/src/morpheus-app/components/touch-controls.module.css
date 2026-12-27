@@ -1,0 +1,42 @@
+.controls {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  z-index: 3;
+}
+
+[data-touch-controls='side'] .controls {
+  flex-direction: column;
+}
+
+.action {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  padding: 5px;
+  background: #121316;
+  border-radius: 50%;
+  border: 1px solid rgba(219, 197, 151, 0.72);
+  touch-action: manipulation;
+}
+
+.action:focus-visible {
+  outline: 3px solid #eef8ff;
+  outline-offset: 2px;
+}
+
+.action:active {
+  background: #393936;
+}
+
+.item,
+.action img {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  pointer-events: none;
+}

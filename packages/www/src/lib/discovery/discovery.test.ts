@@ -25,7 +25,8 @@ describe('approved authored discovery catalog', () => {
       ...ordinary,
       ...catalog.otherScenes.map((scene) => scene.sceneId),
     ];
-    expect(new Set(accounted).size).toBe(1844);
+    expect(accounted).toHaveLength(1850);
+    expect(new Set(accounted).size).toBe(1850);
     expect(new Set(accounted)).toEqual(
       new Set([0, ...sceneCatalog.scenes.map((scene) => scene.sceneId)]),
     );

@@ -408,6 +408,11 @@ export default function useGameControl(
       if (wsRef.current) {
         const ws = wsRef.current
         wsRef.current = null
+        // A replaced stage must neither receive a command nor report the
+        // expected cancellation of an in-flight connection as a live error.
+        ws.onmessage = null
+        ws.onopen = null
+        ws.onerror = null
         ws.close()
       }
     }

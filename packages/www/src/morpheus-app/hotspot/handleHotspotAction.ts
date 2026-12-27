@@ -1,291 +1,214 @@
 import { ACTION_TYPES } from 'morpheus/constants';
 import type { Hotspot } from 'morpheus/casts/types';
-import { authoredPanoramaAngleToRendererYaw } from 'morpheus/scene/panoramaCoordinates';
-import { transitionAngleToPanoramaYaw } from 'morpheus/scene/transitionAngle';
-import { TRANSITION_SCENE_SENTINEL } from 'morpheus/scene/transitionTarget';
+import type { SceneTransitionRequest } from 'morpheus/scene/types';
+import { normalizeAngle } from 'morpheus/scene/panoramaCoordinates';
+import { findScene } from '@/lib/sceneCatalog';
 import type { GamestatesAccessor } from '@/morpheus-app/store/slices/gamestateSlice';
-import { getScript } from '@/morpheus-app/hotspot/scripts';
+import {
+  createScriptState,
+  getScript,
+  type ScriptContext,
+  type ScriptResult,
+} from './scripts';
 
-type Position = { top: number; left: number };
+export type Position = { top: number; left: number };
+export type GameCommand = 'newGame' | 'saveGame' | 'openGame' | 'quit';
 
-export type HotspotActionResult = {
-  gamestateUpdates: Array<{ stateId: number; value: number }>;
-  sceneTransition?: {
-    sceneId: number;
-    dissolve: boolean;
-    startAngle?: number;
-    mode?: 'goBack';
-  };
+export type HotspotActionResult = ScriptResult & {
+  sceneTransition?: SceneTransitionRequest;
   preTransitionRotation?: { yaw3600: number; pitch: number };
-  allDone: boolean;
+  gameCommand?: GameCommand;
 };
 
-type HotspotWithAngle = Hotspot & {
-  angleAtEnd?: number;
-  nextSceneId?: number;
-  dissolveToNextScene?: boolean;
-};
-
-function normalizeAngle(angle: number): number {
-  let next = angle;
-  while (next < 0) {
-    next += 3600;
-  }
-  while (next >= 3600) {
-    next -= 3600;
-  }
-  return next;
-}
-
-function nextSceneStartAngle(hotspot: HotspotWithAngle): number | undefined {
-  if (
-    typeof hotspot.nextSceneId === 'number' &&
-    hotspot.nextSceneId !== TRANSITION_SCENE_SENTINEL
-  ) {
-    if (typeof hotspot.angleAtEnd === 'number' && hotspot.angleAtEnd !== -1) {
-      return transitionAngleToPanoramaYaw(hotspot.angleAtEnd);
-    }
-  }
-  return undefined;
-}
-
-function panoSweepYaw(hotspot: HotspotWithAngle): number {
-  const left = hotspot.rectLeft;
-  const right =
-    hotspot.rectRight >= hotspot.rectLeft
-      ? hotspot.rectRight
-      : hotspot.rectRight + 3600;
-  const center = left + (right - left) / 2;
-  return authoredPanoramaAngleToRendererYaw(normalizeAngle(center));
-}
-
-export function handleHotspotAction(params: {
-  hotspot: HotspotWithAngle;
-  gamestates: GamestatesAccessor;
-  currentPosition: Position;
-  startingPosition: Position;
+export type HotspotContext = {
   previousSceneId?: number;
+  helpReturnSceneId?: number;
   isPanoScene: boolean;
-  oldValue?: number;
-}): HotspotActionResult {
+  transitionsEnabled?: boolean;
+  scripts?: ScriptContext;
+};
+
+export function hotspotCenter(hotspot: Hotspot): number {
+  const { rectLeft, rectRight } = hotspot;
+  let center = Math.trunc((rectLeft + rectRight) / 2);
+  if (rectLeft > rectRight) center += 1800;
+  return ((center % 3600) + 3600) % 3600;
+}
+
+export function handleHotspotAction(
+  params: HotspotContext & {
+    hotspot: Hotspot;
+    gamestates: GamestatesAccessor;
+    currentPosition: Position;
+    startingPosition: Position;
+    oldValue?: number;
+  },
+): HotspotActionResult {
   const {
     hotspot,
     gamestates,
     currentPosition,
     startingPosition,
     previousSceneId,
+    helpReturnSceneId,
     isPanoScene,
+    transitionsEnabled = true,
     oldValue,
   } = params;
-
+  const { param1, param2, param3 } = hotspot;
   const result: HotspotActionResult = {
     gamestateUpdates: [],
     allDone: !hotspot.defaultPass,
   };
-
   const actionType = ACTION_TYPES[hotspot.type];
-
-  if (
-    isPanoScene &&
-    (actionType === 'ChangeScene' || actionType === 'DissolveTo') &&
-    hotspot.param1 !== 0
-  ) {
-    result.preTransitionRotation = { yaw3600: panoSweepYaw(hotspot), pitch: 0 };
-  }
+  const set = (stateId: number, value: number) => {
+    if (gamestates.byId(stateId).value !== value) {
+      result.gamestateUpdates.push({ stateId, value });
+    }
+  };
 
   switch (actionType) {
-    case 'GoBack': {
-      if (typeof previousSceneId === 'number') {
-        result.sceneTransition = {
-          sceneId: previousSceneId,
-          dissolve: false,
-          startAngle: nextSceneStartAngle(hotspot),
-          mode: 'goBack',
-        };
-      }
-      break;
-    }
-    case 'DissolveTo': {
-      const nextSceneId = hotspot.param1;
-      if (typeof nextSceneId === 'number' && nextSceneId !== 0) {
-        result.sceneTransition = {
-          sceneId: nextSceneId,
-          dissolve: true,
-          startAngle: nextSceneStartAngle(hotspot),
-        };
-      }
-      break;
-    }
+    case 'GoBack':
+    case 'ReturnFromHelp':
+    case 'DissolveTo':
     case 'ChangeScene': {
-      const nextSceneId = hotspot.param1;
-      if (typeof nextSceneId === 'number' && nextSceneId !== 0) {
-        result.sceneTransition = {
-          sceneId: nextSceneId,
-          dissolve: !!hotspot.dissolveToNextScene,
-          startAngle: nextSceneStartAngle(hotspot),
-        };
+      const goBack = actionType === 'GoBack';
+      const changeScene = actionType === 'ChangeScene';
+      const target = goBack
+        ? previousSceneId
+        : actionType === 'ReturnFromHelp'
+          ? helpReturnSceneId
+          : changeScene && !transitionsEnabled
+            ? param2
+            : param1;
+      // CHotSpot::DoChangeScene checks the target before starting a sweep.
+      if (!target || !findScene(target)) break;
+      const center = hotspotCenter(hotspot);
+      if (isPanoScene && changeScene && transitionsEnabled && param1 !== 0) {
+        result.preTransitionRotation = { yaw3600: center, pitch: 0 };
       }
+      result.sceneTransition = {
+        sceneId: target,
+        dissolve: !changeScene,
+        startAngle:
+          param3 >= 0
+            ? normalizeAngle(param3)
+            : isPanoScene && !goBack
+              ? center
+              : undefined,
+        ...(goBack ? { mode: 'goBack' } : {}),
+      };
       break;
     }
     case 'Rotate': {
-      const gs = gamestates.byId(hotspot.param1);
-      const { maxValue, minValue } = gs;
-      let value = gs.value;
+      const { minValue, maxValue, value } = gamestates.byId(param1);
+      const range = param3 - param2;
+      if (range <= 0 || maxValue <= minValue) break;
       const centerX = (hotspot.rectRight + hotspot.rectLeft) / 2;
       const centerY = (hotspot.rectBottom + hotspot.rectTop) / 2;
-      let angle = Math.atan2(
-        currentPosition.left - centerX,
-        centerY - currentPosition.top,
-      );
-      angle = (180 * angle) / Math.PI - hotspot.param2;
-      while (angle < 0) {
-        angle += 360;
-      }
-      if (angle > hotspot.param3 - hotspot.param2) {
-        angle = 360 - angle > angle - hotspot.param3 ? hotspot.param3 - hotspot.param2 : 0;
-      }
-      const currAngle =
-        (hotspot.param3 - hotspot.param2) *
-        ((value - minValue) / (maxValue - minValue));
-      if (angle - currAngle < 90 && angle - currAngle > -90) {
-        const ratio = angle / (hotspot.param3 - hotspot.param2);
-        value = minValue + (maxValue - minValue) * ratio + 0.5;
-        result.gamestateUpdates.push({
-          stateId: hotspot.param1,
-          value: Math.floor(value),
-        });
+      let angle =
+        (Math.atan2(
+          currentPosition.left - centerX,
+          centerY - currentPosition.top,
+        ) *
+          180) /
+          Math.PI -
+        param2;
+      while (angle < 0) angle += 360;
+      if (angle > range) angle = 360 - angle > angle - param3 ? range : 0;
+      const currentAngle = (range * (value - minValue)) / (maxValue - minValue);
+      if (Math.abs(angle - currentAngle) < 90) {
+        set(
+          param1,
+          Math.floor(minValue + ((maxValue - minValue) * angle) / range + 0.5),
+        );
       }
       break;
     }
     case 'IncrementState': {
-      const gs = gamestates.byId(hotspot.param1);
-      const { maxValue, minValue, stateWraps } = gs;
-      let value = gs.value + 1;
-      if (value > maxValue) {
-        value = stateWraps ? minValue : maxValue;
-      }
-      result.gamestateUpdates.push({ stateId: hotspot.param1, value });
+      const { minValue, maxValue, stateWraps, value } = gamestates.byId(param1);
+      set(
+        param1,
+        value >= maxValue ? (stateWraps ? minValue : maxValue) : value + 1,
+      );
       break;
     }
     case 'DecrementState': {
-      const gs = gamestates.byId(hotspot.param1);
-      const { maxValue, minValue, stateWraps } = gs;
-      let value = gs.value - 1;
-      if (value < minValue) {
-        value = stateWraps ? maxValue : minValue;
-      }
-      result.gamestateUpdates.push({ stateId: hotspot.param1, value });
+      const { minValue, maxValue, stateWraps, value } = gamestates.byId(param1);
+      set(
+        param1,
+        value <= minValue ? (stateWraps ? maxValue : minValue) : value - 1,
+      );
       break;
     }
-    case 'SetStateTo': {
-      const value = hotspot.param2;
-      const gs = gamestates.byId(hotspot.param1);
-      if (gs.value !== value) {
-        console.log('[GamestateUpdate]', hotspot.param1, gs.value, '->', value);
-        result.gamestateUpdates.push({ stateId: hotspot.param1, value });
-      }
+    case 'SetStateTo':
+      set(param1, param2);
       break;
-    }
-    case 'ExchangeState': {
-      const value1 = gamestates.byId(hotspot.param1).value;
-      const value2 = gamestates.byId(hotspot.param2).value;
-      result.gamestateUpdates.push({ stateId: hotspot.param2, value: value1 });
-      result.gamestateUpdates.push({ stateId: hotspot.param1, value: value2 });
+    case 'ExchangeState':
+      set(param1, gamestates.byId(param2).value);
+      set(param2, gamestates.byId(param1).value);
       break;
-    }
-    case 'CopyState': {
-      const source = gamestates.byId(hotspot.param1).value;
-      const targetState = gamestates.byId(hotspot.param2);
-      if (targetState.value !== source) {
-        result.gamestateUpdates.push({
-          stateId: hotspot.param2,
-          value: source,
-        });
-      }
+    case 'CopyState':
+      set(param1, gamestates.byId(param2).value);
       break;
-    }
     case 'TwoAxisSlider': {
-      const gs = gamestates.byId(hotspot.param1);
-      const leastSignificantState = gamestates.byId(hotspot.param2);
-      const mostSignificantState = gamestates.byId(hotspot.param3);
-      const value =
-        (leastSignificantState.maxValue + 1) * mostSignificantState.value +
-        leastSignificantState.value;
-
-      if (gs.value !== value) {
-        result.gamestateUpdates.push({
-          stateId: hotspot.param1,
-          value,
-        });
-      }
+      const least = gamestates.byId(param2);
+      const most = gamestates.byId(param3);
+      set(param1, (least.maxValue + 1) * most.value + least.value);
       break;
     }
-    case 'VertSlider': {
-      const gs = gamestates.byId(hotspot.param1);
-      let rate = hotspot.param2;
-      const { maxValue: max, minValue: min, stateWraps } = gs;
-      const ratio =
-        (currentPosition.top - startingPosition.top) /
-        (hotspot.rectBottom - hotspot.rectTop);
-      if (rate === 0) {
-        rate = max - min;
-      }
-      const delta = Math.round(rate * ratio);
-      let vertValue = (oldValue ?? gs.value) + delta;
-      if (vertValue < min) {
-        vertValue = stateWraps ? vertValue + (max - min) : min;
-      }
-      if (vertValue > max) {
-        vertValue = stateWraps ? vertValue - (max - min) : max;
-      }
-      const value = Math.floor(vertValue);
-      if (gs.value !== value) {
-        result.gamestateUpdates.push({ stateId: hotspot.param1, value });
-      }
-      break;
-    }
+    case 'VertSlider':
     case 'HorizSlider': {
-      const gs = gamestates.byId(hotspot.param1);
-      let rate = hotspot.param2;
-      const { maxValue: max, minValue: min, stateWraps } = gs;
-      const ratio =
-        (currentPosition.left - startingPosition.left) /
-        (hotspot.rectRight - hotspot.rectLeft);
-      if (rate === 0) {
-        rate = max - min;
-      }
-      const delta = Math.round(rate * ratio);
-      let horizValue = (oldValue ?? gs.value) + delta;
-      if (horizValue < min) {
-        horizValue = stateWraps ? horizValue + (max - min) : min;
-      }
-      if (horizValue > max) {
-        horizValue = stateWraps ? horizValue - (max - min) : max;
-      }
-      const value = Math.floor(horizValue);
-      if (gs.value !== value) {
-        result.gamestateUpdates.push({ stateId: hotspot.param1, value });
-      }
+      const vertical = actionType === 'VertSlider';
+      const span = vertical
+        ? hotspot.rectBottom - hotspot.rectTop
+        : hotspot.rectRight - hotspot.rectLeft;
+      if (span === 0) break;
+      const axis = vertical ? 'top' : 'left';
+      const ratio = (currentPosition[axis] - startingPosition[axis]) / span;
+      const { minValue, maxValue, stateWraps, value } = gamestates.byId(param1);
+      const range = maxValue - minValue;
+      // CHotSpot subtracts half a step before truncating toward zero, including
+      // for reverse travel. Press values can be outside the slider's range.
+      const delta = Math.trunc((param2 || range) * ratio - 0.5);
+      let next = (oldValue ?? value) + delta;
+      if (!stateWraps || range <= 0)
+        next = Math.min(maxValue, Math.max(minValue, next));
+      else if (next < minValue) next += range;
+      else if (next > maxValue) next -= range;
+      set(param1, next);
       break;
     }
-    case 'NoAction': {
+    case 'DoGameAction': {
+      if (param1 === 1) result.gameCommand = 'newGame';
+      else if (param1 === 2) result.gameCommand = 'saveGame';
+      else if (param1 === 3) result.gameCommand = 'openGame';
+      else if (param1 === 4)
+        result.sceneTransition = { sceneId: 895065, dissolve: true };
+      else if (param1 >= 5 && param1 <= 8) set(102, 8 - param1);
+      else if (param1 >= 9 && param1 <= 11) set(103, param1 - 9);
+      else if (param1 === 12) set(101, transitionsEnabled ? 0 : 1);
+      else if (param1 === 13) set(104, gamestates.byId(104).value ? 0 : 1);
+      else if (param1 === 14) result.gameCommand = 'quit';
       break;
     }
+    case 'ChangeCursor':
+    case 'NoAction':
+      break;
     default: {
       const script = getScript(hotspot.type);
       if (script) {
-        const scriptResult = script.execute(hotspot, gamestates);
-        result.gamestateUpdates.push(...scriptResult.gamestateUpdates);
-        if (scriptResult.sceneTransition) {
-          result.sceneTransition = scriptResult.sceneTransition;
-        }
-        result.allDone = scriptResult.allDone;
-        break;
+        return script.execute(
+          hotspot,
+          gamestates,
+          params.scripts ?? {
+            state: createScriptState(),
+            mouseIsDown: false,
+          },
+        );
       }
       result.allDone = false;
-      break;
     }
   }
-
   return result;
 }

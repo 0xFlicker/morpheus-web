@@ -1,250 +1,104 @@
-import { Gamestates } from 'morpheus/gamestate/isActive'
-import { ImageDrawable, VideoRef } from './types'
-import {
-  MovieCast,
-  Scene,
-  Cast,
-  SupportedSoundCasts,
-  MovieSpecialCast,
-  ControlledMovieCast,
-} from 'morpheus/casts/types'
 import { useMemo } from 'react'
-import { or, and, Matcher } from 'utils/matchers'
+import { isCastActive, type Gamestates } from 'morpheus/gamestate/isActive'
+import { isControlledMovieCast, isVisualSpecialCast } from '../../matchers'
+import { isFlatVisual } from '../../presentation'
+import type { MovieSpecialCast, ControlledMovieCast, Scene } from '../../types'
+import type { VideoController } from '../../components/Videos'
+import type { Renderable } from '../../components/Canvas'
 import {
-  forMorpheusType,
-  isAudio,
-  isControlledCast,
-  isImage,
-  isMovie,
-} from 'morpheus/casts/matchers'
-import { Renderable } from 'morpheus/casts/components/Canvas'
-import {
-  matchActiveCast,
-  generateRenderables,
-  generateControlledRenderables,
-  generateMovieCastRenderables,
+  calculateControlledFrameOperation,
+  calculateImageOperation,
 } from './transforms'
 import { createControlledMoviePlaybackController } from './controlledMovieFrame'
-import { flatten, uniqBy } from 'lodash'
 
-function describeRenderables(renderables: Renderable[]) {
-  const describaleRenderables = renderables.filter(
-    r => !!r.description
-  ) as Required<Renderable>[]
-  return (
-    describaleRenderables.length &&
-    describaleRenderables
-      .map((r, index) => `${index}: ${r.description()}`)
-      .join('\n')
+export type FlatCast = MovieSpecialCast | ControlledMovieCast
+
+export function activeFlatCasts(
+  scene: Scene,
+  gamestates: Gamestates
+): FlatCast[] {
+  return scene.casts.filter(
+    (cast): cast is FlatCast =>
+      isVisualSpecialCast(cast) &&
+      isFlatVisual(cast, scene) &&
+      isCastActive({ cast, gamestates })
   )
 }
-export default function useRenderables(
-  gamestates: Gamestates,
-  width: number,
-  height: number,
-  imagesLoaded: ImageDrawable<MovieCast>[],
-  availableVideos: VideoRef[],
-  cursor: {
-    left: number
-    top: number
-    image: CanvasImageSource | undefined
-  },
-  stageScenes: Scene[],
-  enteringScene: Scene | undefined,
-  exitingScene: Scene | undefined,
-  deps: any[]
-): [MovieCast[], MovieSpecialCast[], SupportedSoundCasts[], Renderable[]] {
-  const activeSceneId = stageScenes[0]?.sceneId
-  const controlledMoviePlayback = useMemo(
+
+// The scene stack is newest first. Composite the oldest background first,
+// preserving authored layer order within each scene. A retained cast occurs
+// only once, at the position specified by its newest owner.
+export function flatLayers(scenes: Scene[], gamestates: Gamestates) {
+  const seen = new Set<number>()
+  return scenes
+    .map((scene) =>
+      activeFlatCasts(scene, gamestates).filter((cast) => {
+        if (seen.has(cast.castId)) return false
+        seen.add(cast.castId)
+        return true
+      })
+    )
+    .reverse()
+    .flat()
+}
+
+export default function useRenderables({
+  layers,
+  gamestates,
+  width,
+  height,
+  images,
+  videos,
+  cursor,
+  sceneId,
+}: {
+  layers: FlatCast[]
+  gamestates: Gamestates
+  width: number
+  height: number
+  images: ReadonlyMap<number, HTMLImageElement>
+  videos: ReadonlyMap<number, VideoController>
+  cursor: { left: number; top: number; image?: HTMLImageElement }
+  sceneId?: number
+}) {
+  const playback = useMemo(
     () => createControlledMoviePlaybackController(),
-    [activeSceneId]
+    [sceneId]
   )
-  const soundCasts = useMemo(() => {
-    if (stageScenes.length) {
-      return stageScenes[0].casts.filter(
-        or(
-          and(
-            or(
-              forMorpheusType('MovieSpecialCast'),
-              forMorpheusType('ControlledMovieCast')
-            ),
-            (cast: Cast) => isAudio(cast as MovieCast)
-          ),
-          forMorpheusType('SoundCast')
-        )
-      ) as SupportedSoundCasts[]
+  const renderables = useMemo(() => {
+    const operations: Renderable[] = []
+    for (const cast of layers) {
+      const img = images.get(cast.castId) ?? videos.get(cast.castId)?.el
+      if (!img) continue
+      const scale = Math.max(cast.scale ?? 1, 1)
+      const location = isControlledMovieCast(cast)
+        ? cast.controlledLocation
+        : cast.location
+      const rect = {
+        x: ((location?.x ?? 0) * scale * width) / 640,
+        y: ((location?.y ?? 0) * scale * height) / 400,
+        sizeX: ((cast.width ?? 640 / scale) * scale * width) / 640,
+        sizeY: ((cast.height ?? 400 / scale) * scale * height) / 400,
+      }
+      operations.push(
+        isControlledMovieCast(cast)
+          ? calculateControlledFrameOperation({
+              cast,
+              img,
+              rect,
+              gamestates,
+              playback,
+            })
+          : calculateImageOperation({ cast, img, rect })
+      )
     }
-    return []
-  }, [stageScenes])
-  const cursorRenderable = useMemo<Renderable>(() => {
-    if (cursor.image) {
-      const image = cursor.image
-      const width =
-        'width' in image && Number(image.width) ? Number(image.width) : 0
-      const height =
-        'height' in image && Number(image.height) ? Number(image.height) : 0
-      const screenPos = {
-        x: cursor.left - width / 2,
-        y: cursor.top - height / 2,
-      }
-      const renderable: Renderable = (ctx: CanvasRenderingContext2D) => {
-        ctx.drawImage(
-          image,
-          0,
-          0,
-          width,
-          height,
-          screenPos.x,
-          screenPos.y,
-          width,
-          height
-        )
-      }
+    return operations
+  }, [layers, gamestates, width, height, images, videos, playback])
 
-      renderable.description = () =>
-        `cursor.x: ${screenPos.x} cursor.y: ${screenPos.y}`
-      return renderable
-    }
-    return () => {}
-  }, [cursor.image, cursor.left, cursor.top])
-  const [imageCasts, videoCasts, renderables] = useMemo<
-    [MovieCast[], MovieSpecialCast[], Renderable[]]
-  >((): [MovieCast[], MovieSpecialCast[], Renderable[]] => {
-    const matchActive = matchActiveCast(gamestates)
-    const matchSpecialMovies = and<MovieSpecialCast>(
-      forMorpheusType('MovieSpecialCast'),
-      matchActive
-    )
-    const enteringActiveMovieCasts: MovieSpecialCast[] = enteringScene
-      ? (enteringScene.casts.filter(
-          matchSpecialMovies as Matcher<Cast>
-        ) as MovieSpecialCast[])
-      : []
-    const exitingActiveMovieCasts: MovieSpecialCast[] = exitingScene
-      ? (exitingScene.casts.filter(
-          matchSpecialMovies as Matcher<Cast>
-        ) as MovieSpecialCast[])
-      : []
-
-    const stageActiveMovieCasts = flatten<MovieSpecialCast>(
-      stageScenes.map(
-        scene =>
-          scene.casts.filter(
-            matchSpecialMovies as Matcher<Cast>
-          ) as MovieSpecialCast[]
-      )
-    )
-
-    const matchControlledMovies = and<ControlledMovieCast>(
-      isControlledCast,
-      matchActive
-    )
-    const enterActiveControlledCasts: ControlledMovieCast[] = enteringScene
-      ? (enteringScene.casts.filter(
-          matchControlledMovies as Matcher<Cast>
-        ) as ControlledMovieCast[])
-      : []
-
-    const exitingActiveControlledCasts: ControlledMovieCast[] = exitingScene
-      ? (exitingScene.casts.filter(
-          matchControlledMovies as Matcher<Cast>
-        ) as ControlledMovieCast[])
-      : []
-
-    const stageActiveControlledCasts = flatten<ControlledMovieCast>(
-      stageScenes.map(
-        scene =>
-          scene.casts.filter(
-            matchControlledMovies as Matcher<Cast>
-          ) as ControlledMovieCast[]
-      )
-    )
-
-    const movieSpecialCasts = uniqBy<MovieSpecialCast>(
-      [
-        ...enteringActiveMovieCasts,
-        ...exitingActiveMovieCasts,
-        ...stageActiveMovieCasts,
-      ],
-      (cast: Cast) => cast.castId
-    )
-    const movieSpecialCastIds = movieSpecialCasts.map(c => c.castId)
-    let controlledCasts = uniqBy<ControlledMovieCast>(
-      [
-        ...enterActiveControlledCasts,
-        ...exitingActiveControlledCasts,
-        ...stageActiveControlledCasts,
-      ],
-      (cast: Cast) => cast.castId
-    )
-    const imageCasts = (movieSpecialCasts.filter(
-      isImage
-    ) as MovieCast[]).concat(controlledCasts)
-    const videoCasts = movieSpecialCasts.filter(isMovie)
-    const enteringRenderables = [] as Renderable[]
-    const images = movieSpecialCasts.reduce((memo, curr) => {
-      const loaded = imagesLoaded.find(([_, casts]) =>
-        casts.some((c) => c.castId === curr.castId),
-      )
-      if (loaded) {
-        memo.push(loaded)
-      }
-      return memo
-    }, [] as ImageDrawable<MovieCast>[]) as ImageDrawable<MovieSpecialCast>[]
-
-    const controlledCastsDrawable = controlledCasts.reduce((memo, curr) => {
-      const loaded = imagesLoaded.find(([_, casts]) =>
-        casts.some((c) => c.castId === curr.castId),
-      )
-      if (loaded) {
-        memo.push(loaded)
-      }
-      return memo
-    }, [] as ImageDrawable<MovieCast>[]) as ImageDrawable<ControlledMovieCast>[]
-    const stageRenderables = [
-      ...generateRenderables([
-        ...generateMovieCastRenderables({
-          images,
-          activeMovieCasts: availableVideos.filter(([videoController]) =>
-            videoController.castIds.some(castId =>
-              movieSpecialCastIds.includes(castId)
-            )
-          ),
-          width,
-          height,
-          gamestates,
-        }),
-        ...generateControlledRenderables({
-          controlledCasts: controlledCastsDrawable,
-          width,
-          height,
-          gamestates,
-          playback: controlledMoviePlayback,
-        }),
-      ]),
-    ]
-    const exitingRenderables = [] as Renderable[]
-
-    return [
-      imageCasts,
-      videoCasts,
-      [...enteringRenderables, ...stageRenderables, ...exitingRenderables],
-    ]
-  }, [
-    enteringScene,
-    exitingScene,
-    stageScenes,
-    gamestates,
-    availableVideos,
-    imagesLoaded,
-    controlledMoviePlayback,
-    ...deps,
-  ])
-
-  return [
-    imageCasts,
-    videoCasts,
-    soundCasts,
-    [...renderables, cursorRenderable],
-  ]
+  const { image, left, top } = cursor
+  const drawCursor: Renderable = (context) => {
+    if (image)
+      context.drawImage(image, left - image.width / 2, top - image.height / 2)
+  }
+  return [...renderables, drawCursor]
 }

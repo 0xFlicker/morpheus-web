@@ -34,6 +34,50 @@ This enables the WebSocket broker at `ws://localhost:3000/api/game-control` for 
 
 Open [http://localhost:3000/scene/1050](http://localhost:3000/scene/1050) to load a scene.
 
+## Apple gameplay replay
+
+Run `nvm use` in each terminal at the repository root. The fast replay uses
+the actual map and store and simulates media completion. It compares all 299
+game state values after each step against the changes recorded from the
+Swift player test, including steps that leave the puzzle state unchanged.
+
+```sh
+yarn workspace morpheus-next test run playthrough.test authoredScenes.test scripts.test
+```
+
+On macOS with the Apple checkout at `../morpheus` and a current Debug
+build, compare the two implementations directly. This compiles the Swift
+runtime into a temporary command-line tool. It checks a fresh save and all
+game state definitions, then compares the initial active casts, hotspot
+eligibility, ordered hits at rectangle boundaries, carried items and reachable
+Go Back positions for every playable scene. It also compares individual
+actions with fresh state, movie destinations, dissolves and camera angles.
+The web tests above cover system menu commands and sequences of actions.
+
+```sh
+yarn workspace morpheus-next tsx scripts/verify-swift-gameplay.ts /absolute/path/to/Build/Products/Debug
+```
+
+For real playback, run a local development server or production build with
+access to the GameDB media. To test an SD library under `packages/www/public/GameDB`, use
+`NEXT_PUBLIC_MORPHEUS_GAMEDB_ORIGIN=http://localhost:3000 yarn workspace morpheus-next dev`.
+In a second terminal run the replay for an installed Playwright browser.
+
+```sh
+yarn workspace morpheus-next tsx scripts/verify-gameplay.ts http://localhost:3000
+yarn workspace morpheus-next tsx scripts/verify-gameplay.ts http://localhost:3000 webkit
+yarn workspace morpheus-next tsx scripts/verify-gameplay.ts http://localhost:3000 chromium explorer
+```
+
+The fast and browser replays share 149 steps in `src/morpheus-app/hotspot/playthrough.route.ts`.
+The browser starts with an empty local save, skips the intro, and plays from
+2000 to 224050. It reloads, checks the exported puzzle states, return scene,
+and camera against Swift, then resumes at the jukebox. The test uses a fresh
+browser context and blocks cloud registration and sync. The optional
+`explorer` mode checks the scene URL instead of the save. Both modes use
+actual mouse input, wait for movie completions, and check that a single
+WebGL context survives the trip. Allow several minutes per run.
+
 ## MCP Server for Agent Testing
 
 The `mcp-server/` directory contains an MCP (Model Context Protocol) server that allows AI agents to control the game for testing purposes.

@@ -1,5 +1,3 @@
-// @ts-ignore
-import scripts from './scripts'
 import { Cast, Comparator, Gamestate, Hotspot } from '../casts/types'
 import { TEST_TYPES } from '../constants'
 
@@ -60,6 +58,13 @@ export function isCastActive({
   return result
 }
 
+function isHotspot(cast: Cast): cast is Hotspot {
+  return (
+    cast.__t === 'Hotspot' ||
+    (Object.hasOwn(cast, 'gesture') && Object.hasOwn(cast, 'param1'))
+  )
+}
+
 export function isHotspotActive({
   cast,
   gamestates,
@@ -67,12 +72,10 @@ export function isHotspotActive({
   cast: Hotspot
   gamestates: Gamestates
 }) {
-  let result = true
-  const script = scripts(cast.type)
-  if (script && script.enabled) {
-    result = script.enabled(cast, gamestates)
-  }
-  return result
+  return (
+    isCastActive({ cast, gamestates }) &&
+    (cast.type !== 1000 || gamestates.byId(2123 + cast.param1 - 1).value !== 0)
+  )
 }
 
 export function isActive({
@@ -82,13 +85,7 @@ export function isActive({
   cast: Cast
   gamestates: Gamestates
 }) {
-  let result
-  // @ts-ignore eventually stop using this catchall
-  const script = scripts(cast.type)
-  if (script && script.enabled) {
-    result = script.enabled(cast, gamestates)
-  } else {
-    result = isCastActive({ cast, gamestates })
-  }
-  return result
+  return isHotspot(cast)
+    ? isHotspotActive({ cast, gamestates })
+    : isCastActive({ cast, gamestates })
 }

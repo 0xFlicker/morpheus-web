@@ -1,59 +1,52 @@
-import { Scene, Cast, UnresolvedScene, SceneCasts } from 'morpheus/casts/types'
-import { MorpheusMap, NamedMorpheusMapTypes } from './types'
+import type { Scene, UnresolvedScene, SceneCasts } from 'morpheus/casts/types'
+import type { MorpheusMap } from './types'
 import { getMorpheusMap } from './map'
 
-type SceneCastWithRef = Cast & { ref?: { castId: number } }
+function isReference(
+  cast: UnresolvedScene['casts'][number]
+): cast is { ref: { castId: number } } {
+  return Object.hasOwn(cast, 'ref')
+}
+
+function indexMap(records: MorpheusMap[]) {
+  const scenes = new Map<number, UnresolvedScene>()
+  const media = new Map<number, SceneCasts>()
+  for (const record of records) {
+    if (record.type === 'Scene') scenes.set(record.data.sceneId, record.data)
+    else if (record.type !== 'GameState') {
+      media.set(record.data.castId, { ...record.data, __t: record.type })
+    }
+  }
+  return { scenes, media }
+}
+
+// Retain cast identity across scenes, even when a file has several different
+// casts with their own frame ranges, comparators or completion actions.
+const bundled = getMorpheusMap()
+const index = indexMap(bundled)
 
 export async function fetch(
   sceneId: number,
-  map: MorpheusMap[] = getMorpheusMap()
+  map: MorpheusMap[] = bundled
 ): Promise<Scene | undefined> {
-  const foundScene = map.find(
-    (m): m is NamedMorpheusMapTypes<'Scene', UnresolvedScene> =>
-      m.type === 'Scene' && 'sceneId' in m.data && m.data.sceneId === sceneId
-  )
-
-  if (!foundScene) {
-    return undefined
-  }
-
-  const unresolvedScene = {
-    ...foundScene.data,
-    __t: foundScene.type,
-  }
-  const resolveCastIds = unresolvedScene.casts
-    .filter(
-      (c): c is { ref: { castId: number } } =>
-        'ref' in c && Number.isInteger(c.ref?.castId)
-    )
-    .map((r) => Number(r.ref.castId))
-  const resolvedCasts: Map<number, Cast> = new Map()
-  let found = 0
-  for (const gameObject of map) {
-    const castId = Number((gameObject.data as Cast | undefined)?.castId)
-    if (Number.isNaN(castId) || !resolveCastIds.includes(castId)) {
+  const { scenes, media } = map === bundled ? index : indexMap(map)
+  const scene = scenes.get(sceneId)
+  if (!scene) return undefined
+  const seen = new Set<number>()
+  const casts: SceneCasts[] = []
+  for (const cast of scene.casts) {
+    if (!isReference(cast)) {
+      casts.push(cast)
       continue
     }
-    if (!resolvedCasts.has(castId)) {
-      found++
-    }
-    resolvedCasts.set(castId, {
-      ...(gameObject.data as Cast),
-      __t: gameObject.type,
-    })
-    if (resolveCastIds.length === found) {
-      break
-    }
+    const { castId } = cast.ref
+    // Every inline hotspot shares ID zero. Deduplicate media references only.
+    if (seen.has(castId)) continue
+    seen.add(castId)
+    const resolved = media.get(castId)
+    if (!resolved)
+      throw new Error(`Scene ${sceneId} references missing cast ${castId}`)
+    casts.push(resolved)
   }
-  const sceneCastsWithRefs = unresolvedScene.casts as SceneCastWithRef[]
-  const scene: Scene = {
-    ...unresolvedScene,
-    casts: sceneCastsWithRefs.map((c) => {
-      if (c.ref) {
-        return resolvedCasts.get(Number(c.ref.castId)) as SceneCasts
-      }
-      return c as SceneCasts
-    }),
-  }
-  return scene
+  return { ...scene, casts }
 }

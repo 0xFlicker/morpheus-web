@@ -1,8 +1,5 @@
-import React, { useRef, useLayoutEffect, PointerEvent } from 'react'
-import { useSelector } from 'react-redux'
+import { useRef, useLayoutEffect, type PointerEvent } from 'react'
 import useRaf from '@rooks/use-raf'
-import { selectors as gameSelectors } from 'morpheus/game'
-import { selectors as inputSelectors } from 'morpheus/input'
 
 export interface Renderable {
   (ctx: CanvasRenderingContext2D): void
@@ -23,11 +20,6 @@ interface CanvasProps {
   onPointerCancel?: (e: PointerEvent<HTMLCanvasElement>) => void
   onPointerLeave?: (e: PointerEvent<HTMLCanvasElement>) => void
 }
-
-export function render(
-  ctx: CanvasRenderingContext2D | null,
-  renderable: Renderable[]
-) {}
 
 const Canvas = ({
   height,
@@ -63,37 +55,35 @@ const Canvas = ({
     }
   }, [onPresented, presentationKey])
 
-  useRaf(
-    () => {
-      if (canvasRef.current) {
-        try {
-          const ctx = canvasRef.current.getContext('2d')
-          if (ctx) {
-            const { width: w, height: h } = dimensionsRef.current
-            ctx.clearRect(0, 0, w, h)
-            for (let render of renderablesRef.current) {
-              render(ctx)
-            }
-            const pendingPresentation = presentationRef.current
-            if (
-              pendingPresentation.presentationKey !== undefined &&
-              pendingPresentation.presentationKey !== presentedKeyRef.current
-            ) {
-              presentedKeyRef.current = pendingPresentation.presentationKey
-              pendingPresentation.onPresented?.(
-                pendingPresentation.presentationKey
-              )
-            }
+  useRaf(() => {
+    if (canvasRef.current) {
+      try {
+        const ctx = canvasRef.current.getContext('2d')
+        if (ctx) {
+          const { width: w, height: h } = dimensionsRef.current
+          ctx.clearRect(0, 0, w, h)
+          for (let render of renderablesRef.current) {
+            render(ctx)
           }
-        } catch (e) {
-          console.error('While running render loop', e)
+          const pendingPresentation = presentationRef.current
+          if (
+            pendingPresentation.presentationKey !== undefined &&
+            pendingPresentation.presentationKey !== presentedKeyRef.current
+          ) {
+            presentedKeyRef.current = pendingPresentation.presentationKey
+            pendingPresentation.onPresented?.(
+              pendingPresentation.presentationKey
+            )
+          }
         }
+      } catch (e) {
+        console.error('While running render loop', e)
       }
-    },
-    !!(canvasRef.current && renderables.length)
-  )
+    }
+  }, renderables.length > 0)
   return (
     <canvas
+      data-testid="game-input"
       width={width}
       height={height}
       ref={canvasRef}

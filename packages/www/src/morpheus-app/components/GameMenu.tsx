@@ -13,6 +13,7 @@ import {
   showGameMenuMain,
   showGameMenuSaveSlots,
 } from '@/morpheus-app/store/slices/gameMenuSlice';
+import { updateGamestate } from '../store/slices/gamestateSlice';
 import styles from './game-menu.module.css';
 import { CloudReportPanel } from '@/morpheus-app/cloud/CloudReportPanel';
 import { CloudPlayerDetails } from '@/morpheus-app/cloud/CloudPlayerDetails';
@@ -21,15 +22,21 @@ type GameMenuProps = {
   saveSlots: ReactNode;
   onBeforeOpen: () => void;
   onReturnToTitle: () => void;
+  onVisit: (sceneId: number) => void;
 };
 
 export const GameMenu = ({
   saveSlots,
   onBeforeOpen,
   onReturnToTitle,
+  onVisit,
 }: GameMenuProps) => {
   const dispatch = useAppDispatch();
   const menu = useAppSelector(selectGameMenu);
+  const soundLevel = useAppSelector((state) => state.gamestate.byId[102].value);
+  const transitions = useAppSelector(
+    (state) => state.gamestate.byId[101].value !== 0,
+  );
   const [hdEnabled, setHDEnabled] = useState(false);
   const [hdError, setHDError] = useState<string>();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -166,36 +173,77 @@ export const GameMenu = ({
                   setHDEnabled(event.target.checked);
                   setHDError(undefined);
                 } catch {
-                  setHDError('Could not save the HD preference. Allow browser storage and try again.');
+                  setHDError(
+                    'Could not save the HD preference. Allow browser storage and try again.',
+                  );
                 }
               }}
             />{' '}
             HD assets
           </label>
-          <p>Uses enhanced images and videos where available; other assets stay original. Applies to newly loaded media.</p>
+          <p>
+            Uses enhanced images and videos where available; other assets stay
+            original. Applies to newly loaded media.
+          </p>
           {hdError && <p role="alert">{hdError}</p>}
-          <label>
-            <input
-              type="checkbox"
-              checked={menu.showDiscoveryDuringPlay}
-              onChange={(event) => {
-                const enabled = event.target.checked;
-                dispatch(setShowDiscoveryDuringPlay(enabled));
-                try {
-                  localStorage.setItem(
-                    'morpheus.showDiscoveryDuringPlay',
-                    String(enabled),
-                  );
-                } catch (error) {
-                  console.warn(
-                    'Discovery display preference could not be saved.',
-                    error,
-                  );
+          <div className={styles.preferences}>
+            <label>
+              Sound
+              <input
+                type="range"
+                min={0}
+                max={3}
+                step={1}
+                value={soundLevel}
+                aria-valuetext={['Muted', 'Low', 'Medium', 'Full'][soundLevel]}
+                onChange={(event) =>
+                  dispatch(
+                    updateGamestate({
+                      stateId: 102,
+                      value: event.target.valueAsNumber,
+                    }),
+                  )
                 }
-              }}
-            />{' '}
-            Show discovery during play
-          </label>
+              />
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={menu.showDiscoveryDuringPlay}
+                onChange={(event) => {
+                  const enabled = event.target.checked;
+                  dispatch(setShowDiscoveryDuringPlay(enabled));
+                  try {
+                    localStorage.setItem(
+                      'morpheus.showDiscoveryDuringPlay',
+                      String(enabled),
+                    );
+                  } catch (error) {
+                    console.warn(
+                      'Discovery display preference could not be saved.',
+                      error,
+                    );
+                  }
+                }}
+              />{' '}
+              Show discovery during play
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={transitions}
+                onChange={(event) =>
+                  dispatch(
+                    updateGamestate({
+                      stateId: 101,
+                      value: Number(event.target.checked),
+                    }),
+                  )
+                }
+              />{' '}
+              Play scene transitions
+            </label>
+          </div>
           {menu.screen === 'main' ? (
             <nav className={styles.mainActions} aria-label="Game menu">
               <button type="button" onClick={close}>
@@ -206,6 +254,12 @@ export const GameMenu = ({
                 onClick={() => dispatch(showGameMenuSaveSlots())}
               >
                 Save Slots
+              </button>
+              <button type="button" onClick={() => onVisit(100112)}>
+                About Morpheus
+              </button>
+              <button type="button" onClick={() => onVisit(100200)}>
+                Credits
               </button>
               <button
                 type="button"

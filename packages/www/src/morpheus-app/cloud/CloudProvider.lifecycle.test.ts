@@ -5,6 +5,7 @@ vi.mock('@clerk/nextjs', () => ({ useAuth: vi.fn() }));
 import {
   activateLivingSaveSlot,
   createLivingSaveSlot,
+  importLivingSaveSlot,
   LIVING_SAVE_DATABASE_NAME,
   LIVING_SAVE_STORE_NAME,
   openLivingSaveDatabase,
@@ -35,6 +36,7 @@ import {
   switchCloudLocalIdentity,
 } from './cloudStorage';
 import {
+  accessAfterAuthChange,
   canApplyCloudSnapshot,
   prepareCloudLocalRuntime,
 } from './CloudProvider';
@@ -129,6 +131,61 @@ describe('CloudProvider local ownership setup', () => {
   afterEach(async () => {
     setLivingSaveIdentityFence(undefined);
     await clear();
+  });
+
+  it.each(['anonymous', 'user-a'])(
+    'preserves a running local game when authentication confirms %s',
+    (owner) => {
+      const loading = { identity: null, ready: true };
+      const confirmed = accessAfterAuthChange(loading, owner, owner);
+      expect(confirmed).toEqual({ identity: owner, ready: true });
+      expect(accessAfterAuthChange(confirmed, owner, owner)).toBe(confirmed);
+      expect(
+        accessAfterAuthChange({ identity: null, ready: false }, owner, owner)
+          .ready,
+      ).toBe(false);
+    },
+  );
+
+  it('closes the game for an owner change and keeps it closed until the switch has drained', () => {
+    const loading = { identity: null, ready: true };
+    const switching = accessAfterAuthChange(loading, 'user-b', 'user-a');
+    expect(switching.ready).toBe(false);
+    const restored = accessAfterAuthChange(switching, 'user-a', 'user-a');
+    expect(restored.ready).toBe(false);
+    const open = { identity: 'user-a', ready: true };
+    expect(accessAfterAuthChange(open, 'anonymous', 'user-a').ready).toBe(
+      false,
+    );
+    expect(accessAfterAuthChange(open, null, 'user-a').ready).toBe(false);
+  });
+
+  it('can import immediately on a fresh profile while its local owner is confirmed', async () => {
+    const setup = (identity: string | null) =>
+      prepareCloudLocalRuntime({
+        identity,
+        isCurrent: () => true,
+        onIdentityChange: () => {
+          throw new Error('The owner of this profile should not change');
+        },
+      });
+    const offline = await setup(null);
+    if (!offline) throw new Error('Expected a local profile');
+    expect(offline.metadata.identityKey).toBe('anonymous');
+    setLivingSaveIdentityFence(offline.metadata.identityKey);
+    const [imported] = await Promise.all([
+      importLivingSaveSlot({
+        slotId: 'slot-1',
+        envelope,
+        expectedCatalogRevision: offline.catalog.revision,
+        expectedSlotRevision: offline.catalog.slots['slot-1'].revision,
+      }),
+      setup('anonymous'),
+    ]);
+    expect(value(imported).slots['slot-1'].kind).toBe('occupied');
+    expect((await readCloudLocalSnapshot()).catalog.slots['slot-1'].kind).toBe(
+      'occupied',
+    );
   });
 
   it('keeps the recorded owner and local journey available while authentication is offline', async () => {

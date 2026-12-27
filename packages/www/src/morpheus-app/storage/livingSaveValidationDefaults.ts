@@ -15,8 +15,9 @@ export function createLivingSaveValidationDefaults(): Pick<
       fetchInitial().map((gamestate) => [
         gamestate.stateId,
         {
-          minimum: Math.min(gamestate.minValue, gamestate.value),
-          maximum: Math.max(gamestate.maxValue, gamestate.value),
+          minimum: gamestate.minValue,
+          maximum: gamestate.maxValue,
+          initialValue: gamestate.initialValue,
         },
       ]),
     ),

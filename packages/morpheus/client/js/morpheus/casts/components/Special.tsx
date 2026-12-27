@@ -1,3 +1,4 @@
+import { mediaTransition } from '../../scene/mediaTransition'
 import React, {
   useMemo,
   useEffect,
@@ -6,32 +7,28 @@ import React, {
   useState,
   useRef,
 } from 'react'
-import { Gamestates, isActive } from 'morpheus/gamestate/isActive'
+import type { Gamestates } from 'morpheus/gamestate/isActive'
 import Canvas from './Canvas'
-import Videos, { VideoController } from './Videos'
+import Videos, { type VideoController } from './Videos'
 import Images from './Images'
-import useComputedStageCast from '../hooks/useRenderables'
-import useCastRefNoticer, { CastRef } from '../hooks/useCastRefNoticer'
-import loggerFactory from 'utils/logger'
-import { Scene, MovieCast, MovieSpecialCast } from '../types'
+import useRenderables, {
+  activeFlatCasts,
+  flatLayers,
+  type FlatCast,
+} from '../hooks/useRenderables'
+import useCastMedia from '../hooks/useCastMedia'
+import type { Scene, MovieCast, MovieSpecialCast } from '../types'
 import type { SceneTransitionRequest } from 'morpheus/scene/types'
-import { flatten, uniqBy } from 'lodash'
-import {
-  isControlledMovieCast,
-  isImage,
-  isMovie,
-  isMovieSpecialCast,
-  isVisualSpecialCast,
-} from '../matchers'
-import { Observable, Subscriber } from 'rxjs'
-import { share } from 'rxjs/operators'
-import { transitionAngleToPanoramaYaw } from 'morpheus/scene/transitionAngle'
-import { isNavigableSceneTarget } from 'morpheus/scene/transitionTarget'
+import { uniqBy } from 'lodash'
+import { isMovieSpecialCast } from '../matchers'
+import { Subject } from 'rxjs'
+import type { Observable } from 'rxjs'
 import type { MediaPlaybackResult } from './mediaPlayback'
 import type { ScenePresentationRequest } from '../presentation'
 
-const logger = loggerFactory('Special')
-const noPresentedVideoCastIds = new Set<number>()
+function isVideo(cast: FlatCast): cast is MovieSpecialCast {
+  return isMovieSpecialCast(cast) && !cast.image
+}
 
 interface SpecialProps {
   onPointerUp?: (e: PointerEvent<HTMLCanvasElement>) => void
@@ -80,20 +77,9 @@ const Special = ({
   presentation,
   onScenePresented,
 }: SpecialProps) => {
-  const [eventSubscriber, setEventSubscriber] =
-    useState<null | Subscriber<MovieCast>>()
-  const [canPlayThroughVideos, onVideoCastCanPlayThrough] = useCastRefNoticer<
-    HTMLVideoElement,
-    MovieCast
-  >()
-  const [endedVideos, onVideoCastEndedBare] = useCastRefNoticer<
-    HTMLVideoElement,
-    MovieCast
-  >()
-  const [availableVideos, onVideoCastRef] = useCastRefNoticer<
-    VideoController,
-    MovieSpecialCast
-  >()
+  const [images, registerImage] = useCastMedia<HTMLImageElement>()
+  const [videos, registerVideo] = useCastMedia<VideoController>()
+  const [buffered, registerBuffered] = useCastMedia<HTMLVideoElement>()
   const [presentedVideoFrames, setPresentedVideoFrames] = useState<{
     key: string
     castIds: Set<number>
@@ -102,262 +88,107 @@ const Special = ({
     VideoController[]
   >([])
   const activeVideoControllersRef = useRef<Set<VideoController>>(new Set())
-  const videoPlaybackAttemptRef = useRef<WeakMap<VideoController, number>>(
-    new WeakMap()
-  )
-  const retryingVideoControllersRef = useRef<WeakSet<VideoController>>(
-    new WeakSet()
-  )
-  const [imagesLoaded, onImageLoadBare] = useCastRefNoticer<
-    HTMLImageElement,
-    MovieCast
-  >()
-  const [imagesErrored, onImageError] = useCastRefNoticer<
-    HTMLImageElement,
-    MovieCast
-  >()
+  const videoPlaybackAttemptRef = useRef(new WeakMap<VideoController, number>())
+  const retryingVideoControllersRef = useRef(new WeakSet<VideoController>())
+
+  const events = useMemo(() => new Subject<MovieCast>(), [])
   useEffect(() => {
-    const observable = new Observable<MovieCast>((subscriber) => {
-      setEventSubscriber(subscriber)
-      return () => {
-        setEventSubscriber(null)
-      }
-    }).pipe(share())
-    setDoneObserver(observable)
-  }, [setEventSubscriber, setDoneObserver])
+    setDoneObserver(events.asObservable())
+    return () => setDoneObserver(null)
+  }, [events, setDoneObserver])
 
-  const onImageLoad = useCallback(
-    (ref: CastRef<HTMLImageElement, MovieCast>) => {
-      const [_, movieCasts] = ref
-      // Find any movieCasts of the uppermost scene
-      const casts = movieCasts.filter(
-        (cast) => stageScenes.length > 0 && stageScenes[0].casts.includes(cast)
-      )
-      if (eventSubscriber) {
-        for (const cast of casts) {
-          eventSubscriber.next(cast)
-        }
-      }
-      onImageLoadBare(ref)
-    },
-    [onImageLoadBare, eventSubscriber, stageScenes]
+  const scene = stageScenes[0]
+  const active = useMemo(
+    () => (scene ? activeFlatCasts(scene, gamestates) : []),
+    [scene, gamestates]
   )
-
-  const onVideoCastEnded = useCallback(
-    (ref: CastRef<HTMLVideoElement, MovieCast>) => {
-      const [_, movieCasts] = ref
-      // Find any movieCasts of the uppermost scene
-      const casts = movieCasts.filter(
-        (cast) => stageScenes.length > 0 && stageScenes[0].casts.includes(cast)
-      )
-      if (eventSubscriber) {
-        for (const cast of casts) {
-          eventSubscriber.next(cast)
-        }
-      }
-      if (onTransition && stageScenes.length > 0) {
-        const currentSceneId = stageScenes[0].sceneId
-        for (const cast of casts) {
-          if (!isMovieSpecialCast(cast)) {
-            continue
-          }
-          if (!isActive({ cast, gamestates })) {
-            continue
-          }
-          const nextSceneId = cast.nextSceneId
-          if (!isNavigableSceneTarget(nextSceneId, currentSceneId)) {
-            continue
-          }
-          const startAngle = transitionAngleToPanoramaYaw(cast.angleAtEnd)
-          onTransition({
-            sceneId: nextSceneId,
-            dissolve: !!cast.dissolveToNextScene,
-            startAngle,
-            sourceCastId: cast.castId,
-          })
-        }
-      }
-      onVideoCastEndedBare(ref)
-    },
-    [
-      onVideoCastEndedBare,
-      eventSubscriber,
-      stageScenes,
-      gamestates,
-      onTransition,
-    ]
+  const layers = useMemo(
+    () => flatLayers(stageScenes, gamestates),
+    [stageScenes, gamestates]
   )
-
-  const [imageCasts, videoCasts, , renderables] = useComputedStageCast(
+  const pending = useMemo(
+    () =>
+      pendingScenes.map((scene) => ({
+        sceneId: scene.sceneId,
+        casts: activeFlatCasts(scene, gamestates),
+      })),
+    [pendingScenes, gamestates]
+  )
+  const toLoad = useMemo(
+    () =>
+      uniqBy(
+        [
+          ...layers,
+          ...pending.flatMap(({ casts }) => casts),
+          ...[enteringScene, exitingScene].flatMap((other) =>
+            other ? activeFlatCasts(other, gamestates) : []
+          ),
+        ],
+        (cast) => cast.castId
+      ),
+    [layers, pending, enteringScene, exitingScene, gamestates]
+  )
+  const renderables = useRenderables({
+    layers,
     gamestates,
     width,
     height,
-    imagesLoaded,
-    availableVideos,
+    images,
+    videos,
     cursor,
-    stageScenes,
-    enteringScene,
-    exitingScene,
-    [canPlayThroughVideos, endedVideos, imagesErrored]
-  )
-
-  // Compute casts for pending scenes (for preloading)
-  const pendingSceneCasts = useMemo(() => {
-    if (!pendingScenes.length) {
-      return { images: [] as MovieCast[], videos: [] as MovieSpecialCast[] }
-    }
-    const visualCasts = flatten<MovieCast>(
-      pendingScenes.map(
-        (scene) =>
-          scene.casts.filter(
-            (cast) =>
-              isActive({ cast, gamestates }) && isVisualSpecialCast(cast)
-          ) as MovieCast[]
-      )
-    )
-    const images = visualCasts.filter(
-      (cast) =>
-        isControlledMovieCast(cast) ||
-        (isMovieSpecialCast(cast) && isImage(cast))
-    )
-    const videos = visualCasts.filter(
-      (cast): cast is MovieSpecialCast =>
-        isMovieSpecialCast(cast) && isMovie(cast)
-    )
-    return { images, videos }
-  }, [pendingScenes, gamestates])
-
-  // Merge stage casts with pending scene casts for loading
-  const allImageCasts = useMemo(
-    () => uniqBy([...imageCasts, ...pendingSceneCasts.images], (c) => c.castId),
-    [imageCasts, pendingSceneCasts.images]
-  )
-  const allVideoCasts = useMemo(
-    () => uniqBy([...videoCasts, ...pendingSceneCasts.videos], (c) => c.castId),
-    [videoCasts, pendingSceneCasts.videos]
-  )
-  // Track which pending scenes have all their assets ready
-  const pendingSceneReadyRef = useRef<Set<number>>(new Set())
-  useEffect(() => {
-    if (!pendingScenes.length || !onSceneAssetsReady) return
-
-    const loadedImageCastIds = new Set(
-      imagesLoaded.flatMap(([, casts]) => casts.map((cast) => cast.castId))
-    )
-    const loadedVideoCastIds = new Set(
-      canPlayThroughVideos.flatMap(([, casts]) =>
-        casts.map((cast) => cast.castId)
-      )
-    )
-
-    for (const scene of pendingScenes) {
-      if (pendingSceneReadyRef.current.has(scene.sceneId)) continue
-
-      // Check if all assets for this scene are loaded
-      const sceneCastIds = new Set(scene.casts.map((c) => c.castId))
-
-      // Check images
-      const sceneImageCasts = pendingSceneCasts.images.filter((c) =>
-        sceneCastIds.has(c.castId)
-      )
-      const allImagesReady = sceneImageCasts.every((c) =>
-        loadedImageCastIds.has(c.castId)
-      )
-
-      // Check videos (canPlayThrough)
-      const sceneVideoCasts = pendingSceneCasts.videos.filter((c) =>
-        sceneCastIds.has(c.castId)
-      )
-      const allVideosReady = sceneVideoCasts.every((c) =>
-        loadedVideoCastIds.has(c.castId)
-      )
-
-      if (allImagesReady && allVideosReady) {
-        pendingSceneReadyRef.current.add(scene.sceneId)
-        logger.info({ sceneId: scene.sceneId }, 'Pending scene assets ready')
-        onSceneAssetsReady(scene.sceneId)
-      }
-    }
-  }, [
-    pendingScenes,
-    pendingSceneCasts,
-    imagesLoaded,
-    canPlayThroughVideos,
-    onSceneAssetsReady,
-  ])
-
-  // Reset ready tracking when pending scenes change
-  useEffect(() => {
-    const currentPendingIds = new Set(pendingScenes.map((s) => s.sceneId))
-    for (const id of pendingSceneReadyRef.current) {
-      if (!currentPendingIds.has(id)) {
-        pendingSceneReadyRef.current.delete(id)
-      }
-    }
-  }, [pendingScenes])
-
-  const activeVisualCasts = useMemo(
-    () =>
-      stageScenes[0]?.casts
-        .filter((cast) => isActive({ cast, gamestates }))
-        .filter(isVisualSpecialCast) ?? [],
-    [gamestates, stageScenes]
-  )
-  const activeVideoCasts = useMemo(
-    () =>
-      activeVisualCasts.filter(
-        (cast): cast is MovieSpecialCast =>
-          isMovieSpecialCast(cast) && isMovie(cast)
-      ),
-    [activeVisualCasts]
-  )
-  const activeVideoActivationKey = String(stageScenes[0]?.sceneId ?? '')
-  const activeVideoPresentationKey = `${presentation?.token ?? 'stable'}:${activeVideoActivationKey}:${activeVideoCasts
-    .map((cast) => cast.castId)
-    .sort((a, b) => a - b)
-    .join(',')}`
-  const activeVideoPresentationRef = useRef({
-    key: activeVideoPresentationKey,
-    castIds: new Set(activeVideoCasts.map((cast) => cast.castId)),
+    sceneId: scene?.sceneId,
   })
-  activeVideoPresentationRef.current = {
-    key: activeVideoPresentationKey,
-    castIds: new Set(activeVideoCasts.map((cast) => cast.castId)),
-  }
+
+  useEffect(() => {
+    for (const cast of active) {
+      if (images.has(cast.castId)) events.next(cast)
+    }
+  }, [active, events, images])
+
+  const onVideoCastEnded = useCallback(
+    (cast: MovieSpecialCast) => {
+      if (!scene || !active.some((entry) => entry.castId === cast.castId))
+        return
+      events.next(cast)
+      const next = mediaTransition(cast, scene.sceneId)
+      if (next) onTransition?.(next)
+    },
+    [active, events, onTransition, scene]
+  )
+
+  const ready = useCallback(
+    (cast: FlatCast) =>
+      isVideo(cast)
+        ? buffered.has(cast.castId) && videos.has(cast.castId)
+        : images.has(cast.castId),
+    [buffered, images, videos]
+  )
+
+  useEffect(() => {
+    for (const { sceneId, casts } of pending) {
+      if (casts.every(ready)) onSceneAssetsReady?.(sceneId)
+    }
+  }, [pending, onSceneAssetsReady, ready])
+
+  const activeVideoCasts = useMemo(() => active.filter(isVideo), [active])
+  const activeVideoPresentationKey = `${presentation?.token ?? 'stable'}:${scene?.sceneId}:${activeVideoCasts
+    .map((cast) => cast.castId)
+    .join(',')}`
+  const activeVideoPresentationRef = useRef(activeVideoPresentationKey)
+  activeVideoPresentationRef.current = activeVideoPresentationKey
   const onVideoCastFramePresented = useCallback(
-    (ref: [HTMLVideoElement, MovieSpecialCast[], string]) => {
-      const [, movieCasts, presentationKey] = ref
-      const activePresentation = activeVideoPresentationRef.current
-      if (presentationKey !== activePresentation.key) return
-
-      const presentedCastIds = movieCasts
-        .map((cast) => cast.castId)
-        .filter((castId) => activePresentation.castIds.has(castId))
-
-      if (presentedCastIds.length === 0) return
-
+    (castId: number, key: string) => {
+      if (key !== activeVideoPresentationRef.current) return
       setPresentedVideoFrames((current) => {
-        const castIds =
-          current.key === activePresentation.key
-            ? new Set(current.castIds)
-            : new Set<number>()
-        for (const castId of presentedCastIds) {
-          castIds.add(castId)
-        }
-        return { key: activePresentation.key, castIds }
+        if (current.key === key && current.castIds.has(castId)) return current
+        const castIds = new Set(key === current.key ? current.castIds : [])
+        castIds.add(castId)
+        return { key, castIds }
       })
     },
     []
   )
 
-  /**
-   * Find all videos that need to be started and stopped
-   *
-   * To do so we need to look at each video and its casts. If the video is part
-   * of the uppermost stage scene, then it should play.  All other videos should
-   * end (pause and reset activation), unless they are also part of the
-   * uppermost stage scene
-   */
   const updateVideoPlaybackState = useCallback(
     (controller: VideoController, result: MediaPlaybackResult) => {
       setBlockedVideoControllers((current) => {
@@ -383,35 +214,23 @@ const Special = ({
     async (controller: VideoController, presentationKey: string) => {
       const attempt = (videoPlaybackAttemptRef.current.get(controller) ?? 0) + 1
       videoPlaybackAttemptRef.current.set(controller, attempt)
-      const result = await controller.play(presentationKey, activeVideoActivationKey)
+      const result = await controller.play(presentationKey)
 
       if (videoPlaybackAttemptRef.current.get(controller) === attempt) {
         updateVideoPlaybackState(controller, result)
       }
     },
-    [updateVideoPlaybackState, activeVideoActivationKey]
+    [updateVideoPlaybackState]
   )
 
   useEffect(() => {
-    const topSceneCastIds =
-      stageScenes.length > 0
-        ? new Set(stageScenes[0].casts.map((c) => c.castId))
-        : new Set<number>()
+    const activeIds = new Set(activeVideoCasts.map((cast) => cast.castId))
     const activeVideoControllers = new Set<VideoController>()
-
-    for (const [controller, casts] of availableVideos) {
-      const isInTopScene = casts.some((cast) =>
-        topSceneCastIds.has(cast.castId)
-      )
-      const isActiveCast = casts.some((cast) => isActive({ cast, gamestates }))
-
-      if (isInTopScene && isActiveCast) {
-        activeVideoControllers.add(controller)
-      } else {
+    for (const [id, controller] of videos) {
+      if (activeIds.has(id)) activeVideoControllers.add(controller)
+      else if (activeVideoControllersRef.current.has(controller))
         controller.end()
-      }
     }
-
     activeVideoControllersRef.current = activeVideoControllers
     setBlockedVideoControllers((current) => {
       const activeBlockedControllers = current.filter((controller) =>
@@ -430,9 +249,8 @@ const Special = ({
     }
   }, [
     activeVideoPresentationKey,
-    availableVideos,
-    stageScenes,
-    gamestates,
+    videos,
+    activeVideoCasts,
     attemptVideoPlayback,
   ])
 
@@ -447,39 +265,28 @@ const Special = ({
       retryingVideoControllersRef.current.add(controller)
       void attemptVideoPlayback(
         controller,
-        activeVideoPresentationRef.current.key
+        activeVideoPresentationRef.current
       ).finally(() => {
         retryingVideoControllersRef.current.delete(controller)
       })
     }
   }, [attemptVideoPlayback, blockedVideoControllers])
 
-  const loadedImageCastIds = useMemo(
-    () =>
-      new Set(
-        imagesLoaded.flatMap(([, casts]) => casts.map((cast) => cast.castId))
-      ),
-    [imagesLoaded]
+  const activeVisualAssetsReady = active.every(
+    (cast) =>
+      ready(cast) &&
+      (!isVideo(cast) ||
+        (presentedVideoFrames.key === activeVideoPresentationKey &&
+          presentedVideoFrames.castIds.has(cast.castId)))
   )
-  const loadedVideoCastIds = useMemo(
-    () =>
-      new Set(
-        canPlayThroughVideos.flatMap(([, casts]) =>
-          casts.map((cast) => cast.castId)
-        )
-      ),
-    [canPlayThroughVideos]
-  )
-  const presentedVideoCastIds =
-    presentedVideoFrames.key === activeVideoPresentationKey
-      ? presentedVideoFrames.castIds
-      : noPresentedVideoCastIds
-  const activeVisualAssetsReady = activeVisualCasts.every((cast) =>
-    isControlledMovieCast(cast) || isImage(cast)
-      ? loadedImageCastIds.has(cast.castId)
-      : loadedVideoCastIds.has(cast.castId) &&
-        presentedVideoCastIds.has(cast.castId)
-  )
+  // Leaving the existing 2D canvas untouched retains the complete outgoing
+  // composition during a state-driven replacement. A retained video can
+  // continue drawing once its first presentation has been observed.
+  const canDraw =
+    layers.every(ready) &&
+    activeVideoCasts.every((cast) =>
+      presentedVideoFrames.castIds.has(cast.castId)
+    )
   const activePresentation =
     presentation &&
     stageScenes[0]?.sceneId === presentation.sceneId &&
@@ -502,7 +309,7 @@ const Special = ({
         height={height}
         top={top}
         left={left}
-        renderables={renderables}
+        renderables={canDraw ? renderables : []}
         presentationKey={activePresentation?.token}
         onPresented={handleFramePresented}
         onPointerDown={onPointerDown}
@@ -511,20 +318,17 @@ const Special = ({
         onPointerCancel={onPointerCancel}
         onPointerLeave={onPointerLeave}
       />
-      {allVideoCasts.length > 0 && (
-        <Videos
-          movieSpecialCasts={allVideoCasts}
-          volume={volume}
-          onVideoCastEnded={onVideoCastEnded}
-          onVideoCastCanPlaythrough={onVideoCastCanPlayThrough}
-          onVideoCastFramePresented={onVideoCastFramePresented}
-          onVideoCastRef={onVideoCastRef}
-        />
-      )}
+      <Videos
+        movieSpecialCasts={toLoad.filter(isVideo)}
+        volume={volume}
+        onVideoCastEnded={onVideoCastEnded}
+        onVideoCastCanPlaythrough={registerBuffered}
+        onVideoCastFramePresented={onVideoCastFramePresented}
+        onVideoCastRef={registerVideo}
+      />
       <Images
-        movieSpecialCasts={allImageCasts}
-        onImageCastLoad={onImageLoad}
-        onImageCastError={onImageError}
+        movieSpecialCasts={toLoad.filter((cast) => !isVideo(cast))}
+        onImageCastLoad={registerImage}
       />
       {blockedVideoControllers.length > 0 && (
         <button
@@ -535,7 +339,9 @@ const Special = ({
             position: 'absolute',
             top: `${top}px`,
             left: `${left}px`,
-            zIndex: 2,
+            // A user gesture may be needed to produce the first frame.
+            // Keep the prompt above the cover until playback is allowed.
+            zIndex: 13,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',

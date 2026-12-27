@@ -2,8 +2,9 @@ import catalog from './catalog.json';
 
 // Versioned authored-location groups. See docs/implementation/morpheus-discovery.md.
 export const DISCOVERY_CATALOG_VERSION = 2;
-export const DISCOVERY_MAP_DIGEST =
-  '8504cc0dc7f18afe3f77c1b13c553a3bd040993158aef92fe4f848dfb54cc094';
+// mapDigest identifies the approved groups shared with Swift. The inventory
+// also covers the restored credit rolls, which add no discovery units.
+export const DISCOVERY_MAP_DIGEST = catalog.inventoryMapDigest;
 
 export const DISCOVERY_SECTION_IDS = [
   'ship',

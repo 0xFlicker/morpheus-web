@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
 const ORIGINAL_HEIGHT = 400;
 const ORIGINAL_WIDTH = 640;
 const ORIGINAL_ASPECT_RATIO = ORIGINAL_WIDTH / ORIGINAL_HEIGHT;
 
+export type TouchControlsLayout = 'side' | 'bottom';
+
 export interface ResponsiveSize {
+  touchControls?: TouchControlsLayout;
   width: number;
   height: number;
   left: number;
@@ -64,28 +67,50 @@ function getAvailableSize(containerRef?: RefObject<HTMLElement | null>): {
 
 export default function useResponsiveSize(
   containerRef?: RefObject<HTMLElement | null>,
+  allowTouchControls = true,
 ): ResponsiveSize {
-  const lastSize = useRef<{ width: number; height: number } | null>(null);
+  const lastSize = useRef<{
+    width: number;
+    height: number;
+    touchControls?: TouchControlsLayout;
+  } | null>(null);
 
-  const [size, setSize] = useState<ResponsiveSize>(() => {
-    const available = getAvailableSize(containerRef);
-    return calculateSize(available.width, available.height);
-  });
+  // Server markup and the first client render must agree. Measure the
+  // mounted stage before paint, including an explorer's smaller container.
+  const [size, setSize] = useState(() => calculateSize(800, 600));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const coarse = window.matchMedia?.('(pointer: coarse)');
     const updateSize = () => {
       const available = getAvailableSize(containerRef);
+      const controls = allowTouchControls && coarse?.matches;
+      const side =
+        controls && available.width / available.height > ORIGINAL_ASPECT_RATIO;
+      const layout = controls ? (side ? 'side' : 'bottom') : undefined;
 
       if (
         lastSize.current &&
         lastSize.current.width === available.width &&
-        lastSize.current.height === available.height
+        lastSize.current.height === available.height &&
+        lastSize.current.touchControls === layout
       ) {
         return;
       }
 
-      lastSize.current = available;
-      setSize(calculateSize(available.width, available.height));
+      lastSize.current = { ...available, touchControls: layout };
+      const size = calculateSize(available.width, available.height);
+      // Keep the entire 640 x 400 hit area reachable. Use an existing gutter
+      // when available, otherwise make room for one 46px control and padding.
+      const needsSpace = controls && (side ? size.left : size.top) < 62;
+      setSize({
+        ...(!needsSpace
+          ? size
+          : calculateSize(
+              Math.max(1, available.width - (side ? 62 : 0)),
+              Math.max(1, available.height - (side ? 0 : 62)),
+            )),
+        touchControls: layout,
+      });
     };
 
     updateSize();
@@ -96,12 +121,14 @@ export default function useResponsiveSize(
       resizeObserver = new ResizeObserver(updateSize);
       resizeObserver.observe(container);
     }
+    coarse?.addEventListener('change', updateSize);
     window.addEventListener('resize', updateSize);
     return () => {
       resizeObserver?.disconnect();
+      coarse?.removeEventListener('change', updateSize);
       window.removeEventListener('resize', updateSize);
     };
-  }, [containerRef]);
+  }, [allowTouchControls, containerRef]);
 
   return size;
 }
