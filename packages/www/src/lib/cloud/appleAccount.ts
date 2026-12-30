@@ -2,6 +2,7 @@ import 'server-only';
 
 import { clerkClient } from '@clerk/nextjs/server';
 import { isClerkAPIResponseError } from '@clerk/nextjs/errors';
+import { isClerkAppleProvider } from './appleProtocol';
 import {
   decryptAppleSecret,
   decryptAppleToken,
@@ -33,8 +34,8 @@ async function captureHostedAppleTokens(id: string, userId: string) {
   try {
     const client = await clerkClient();
     const user = await client.users.getUser(userId);
-    const accounts = user.externalAccounts.filter(
-      (account) => account.provider === 'apple',
+    const accounts = user.externalAccounts.filter((account) =>
+      isClerkAppleProvider(account.provider),
     );
     if (accounts.length) {
       const clientId = process.env.MORPHEUS_APPLE_WEB_CLIENT_ID;
@@ -45,7 +46,7 @@ async function captureHostedAppleTokens(id: string, userId: string) {
         );
         for (const token of access.data) {
           if (
-            token.provider === 'apple' &&
+            isClerkAppleProvider(token.provider) &&
             token.token &&
             accounts.some((account) => account.id === token.externalAccountId)
           )

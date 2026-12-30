@@ -35,7 +35,7 @@ beforeEach(() => {
   mocks.user.mockResolvedValue({
     externalAccounts: [
       {
-        provider: 'apple',
+        provider: 'oauth_apple',
         providerUserId: 'subject',
         verification: { status: 'verified' },
       },
@@ -58,7 +58,7 @@ describe('account-bound Apple grants', () => {
     mocks.user.mockResolvedValue({
       externalAccounts: [
         {
-          provider: 'apple',
+          provider: 'oauth_apple',
           providerUserId: 'other',
           verification: { status: 'verified' },
         },
@@ -68,6 +68,38 @@ describe('account-bound Apple grants', () => {
       saveAppleAuthorization('user_A', request),
     ).rejects.toMatchObject({ status: 403 });
     expect(mocks.exchange).not.toHaveBeenCalled();
+  });
+  it('accepts both oauth_apple and short apple providers, while rejecting non-Apple or unverified accounts', async () => {
+    mocks.user.mockResolvedValue({
+      externalAccounts: [
+        {
+          provider: 'oauth_google',
+          providerUserId: 'subject',
+          verification: { status: 'verified' },
+        },
+        {
+          provider: 'oauth_apple',
+          providerUserId: 'subject',
+          verification: { status: 'unverified' },
+        },
+      ],
+    });
+    await expect(
+      saveAppleAuthorization('user_A', request),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(mocks.exchange).not.toHaveBeenCalled();
+
+    mocks.user.mockResolvedValue({
+      externalAccounts: [
+        {
+          provider: 'apple',
+          providerUserId: 'subject',
+          verification: { status: 'verified' },
+        },
+      ],
+    });
+    await saveAppleAuthorization('user_A', request);
+    expect(mocks.exchange).toHaveBeenCalledOnce();
   });
   it('rejects a JWT subject that differs from its verified Clerk account', async () => {
     mocks.verify.mockResolvedValue({

@@ -3,7 +3,10 @@ import { clerkClient } from '@clerk/nextjs/server';
 import { CloudHttpError } from './http';
 import { rateLimit } from './identity';
 import { digest } from './saveRepository';
-import type { AppleAuthorization } from './appleProtocol';
+import {
+  isClerkAppleProvider,
+  type AppleAuthorization,
+} from './appleProtocol';
 import { exchangeAppleCode, verifyAppleIdentity } from './appleProvider';
 import {
   hasStoredAppleGrant,
@@ -20,7 +23,7 @@ export async function saveAppleAuthorization(
   if (
     !user.externalAccounts.some(
       (account) =>
-        account.provider === 'apple' &&
+        isClerkAppleProvider(account.provider) &&
         account.providerUserId === authorization.appleUserId &&
         account.verification?.status === 'verified',
     )

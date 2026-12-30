@@ -26,6 +26,12 @@ export const deletionReceiptRowSchema = z.object({
 });
 export type DeletionReceiptRow = z.infer<typeof deletionReceiptRowSchema>;
 
+export function isClerkAppleProvider(
+  provider: string | null | undefined,
+): boolean {
+  return provider === 'oauth_apple' || provider === 'apple';
+}
+
 export function deletionReceipt(row: DeletionReceiptRow) {
   return {
     protocolVersion: 1 as const,

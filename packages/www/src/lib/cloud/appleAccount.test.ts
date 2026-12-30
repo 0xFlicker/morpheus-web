@@ -76,7 +76,7 @@ describe('durable Apple/account deletion processing', () => {
     mocks.user.mockResolvedValue({
       externalAccounts: [
         {
-          provider: 'apple',
+          provider: 'oauth_apple',
           id: 'eac_a',
           verification: { status: 'verified' },
         },
@@ -92,7 +92,7 @@ describe('durable Apple/account deletion processing', () => {
     mocks.user.mockResolvedValue({
       externalAccounts: [
         {
-          provider: 'apple',
+          provider: 'oauth_apple',
           id: 'eac_a',
           verification: { status: 'verified' },
         },
@@ -101,18 +101,24 @@ describe('durable Apple/account deletion processing', () => {
     mocks.access.mockResolvedValue({
       data: [
         {
-          provider: 'apple',
+          provider: 'oauth_apple',
           externalAccountId: 'eac_a',
           token: 'apple-access',
         },
         {
-          provider: 'apple',
+          provider: 'oauth_apple',
           externalAccountId: 'eac_other',
           token: 'unrelated',
+        },
+        {
+          provider: 'oauth_google',
+          externalAccountId: 'eac_a',
+          token: 'non-apple-access',
         },
       ],
     });
     await processAccountDeletion(id);
+    expect(mocks.access).toHaveBeenCalledWith('user_A', 'apple');
     expect(mocks.capture).toHaveBeenCalledWith(
       id,
       [
