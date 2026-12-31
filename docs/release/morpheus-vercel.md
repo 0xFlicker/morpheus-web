@@ -92,11 +92,11 @@ Current public release:
 
 | Field         | Value                                                              |
 | ------------- | ------------------------------------------------------------------ |
-| App version   | `1.0 (15)`                                                         |
+| App version   | `1.0.1 (17)`                                                       |
 | Compatibility | Universal `arm64` + `x86_64`; macOS 14 or later                    |
-| Blob key      | `downloads/Morpheus-1.0-15-macOS-d7e4ff7.zip`                         |
-| SHA-256       | `f636add1cbfff76f363ff5bfe273ee3dcb4db43777bd4eea4a6587b705f6903e` |
-| Size          | `16,679,385` bytes                                                 |
+| Blob key      | `downloads/Morpheus-1.0.1-17-macOS-da7607b.zip`                       |
+| SHA-256       | `b1f61c3740326e19b1783bd57174cd9d3a1fc1eee77debb0223a7d75f136ac5d` |
+| Size          | `16,767,324` bytes                                                 |
 
 This release comes from native commit `d7e4ff7`. The notarized export and quarantined ZIP extraction passed signature and ticket checks. Gatekeeper and system distribution checks accepted the extracted app. The public download matches the SHA-256 above and returns an attachment response.
 
