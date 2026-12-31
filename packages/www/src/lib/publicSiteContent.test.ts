@@ -23,6 +23,7 @@ describe('public site content', () => {
   it('publishes only real internal and secure external destinations', () => {
     expect(publicDestinations.map((destination) => destination.id)).toEqual([
       'web-game',
+      'ios-app-store',
       'macos-download',
       'scene-explorer',
       'itch',
@@ -40,6 +41,16 @@ describe('public site content', () => {
   it('omits unsupplied TestFlight and social channels', () => {
     expect(publicDestinations.map(({ id }) => id)).not.toContain('testflight');
     expect(publicSocialLinks).toHaveLength(0);
+  });
+
+  it('links iPhone and iPad players to Morpheus on the App Store', () => {
+    expect(
+      publicDestinations.find(({ id }) => id === 'ios-app-store'),
+    ).toMatchObject({
+      label: 'Play on iPhone and iPad',
+      external: true,
+      href: 'https://apps.apple.com/us/app/morpheus-is-it-a-dream/id6796532852',
+    });
   });
 
   it('publishes the current macOS release as a download', () => {

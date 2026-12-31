@@ -91,8 +91,9 @@ export default function Home() {
               </h2>
             </div>
             <p className={styles.waysIntro}>
-              Start at the title, jump straight into the map, or read the
-              restoration log. Only destinations that exist are listed here.
+              Play in your browser or download Morpheus for iPhone, iPad, or
+              Mac. You can also explore the scene map or read the restoration
+              log.
             </p>
           </div>
 

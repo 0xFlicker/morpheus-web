@@ -15,7 +15,12 @@ export type SourcedParagraph = Readonly<{
 }>;
 
 export type PublicDestination = Readonly<{
-  id: 'web-game' | 'macos-download' | 'scene-explorer' | 'itch';
+  id:
+    | 'web-game'
+    | 'ios-app-store'
+    | 'macos-download'
+    | 'scene-explorer'
+    | 'itch';
   label: string;
   eyebrow: string;
   description: string;
@@ -72,6 +77,14 @@ export const publicDestinations: readonly PublicDestination[] = Object.freeze([
       'Enter through the original title sequence and keep a living save in this browser.',
     href: '/morpheus',
     external: false,
+  },
+  {
+    id: 'ios-app-store',
+    label: 'Play on iPhone and iPad',
+    eyebrow: 'Apple App Store',
+    description: 'Download Morpheus from the App Store.',
+    href: 'https://apps.apple.com/us/app/morpheus-is-it-a-dream/id6796532852',
+    external: true,
   },
   {
     id: 'macos-download',
